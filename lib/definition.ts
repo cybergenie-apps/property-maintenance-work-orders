@@ -1,5 +1,12 @@
-import type { AppDefinition } from "./model";
+import type { AppDefinition, Field } from "./model";
 import { amount, assignee, contact, count, customer, date, description, email, location, note, phone, price, publish, ref, select, site, startEnd, text, time, toggle } from "./fields";
+
+const resolutionTargets: Field[] = [
+  {key:"routine_resolution_hours",label:"Routine resolution (hours)",type:"integer",min:1,max:8760},
+  {key:"urgent_resolution_hours",label:"Urgent resolution (hours)",type:"integer",min:1,max:8760},
+  {key:"emergency_resolution_hours",label:"Emergency resolution (hours)",type:"integer",min:1,max:8760,
+    hint:"Leave a target blank to turn it off. Targets use elapsed hours from the original request."},
+];
 
 export const definition: AppDefinition = {
   slug:"tenant-maintenance",title:"Tenant Maintenance",
@@ -26,7 +33,7 @@ export const definition: AppDefinition = {
         select("category","Category",["General","HVAC","Plumbing","Electrical","Access","Cleaning","Safety"],"General"),
         note("description","What needs attention"),toggle("entry_allowed","Permission to enter"),
         note("entry_notes","Entry instructions, people on site, or pets"),note("availability","Preferred appointment windows"),
-        price("estimate","Requested approval amount"),amount,toggle("billable","Bill back to tenant"),date("due_on","Target date"),
+        price("estimate","Requested approval amount"),amount,toggle("billable","Bill back to tenant"),{...date("due_on","Target date override"),hint:"Optional. Work is due by the end of this local date."},
         note("public_update","Update for tenant"),note("resolution","Work completed"),note("internal_notes","Internal notes")],
       expose:["category","priority","description","starts_at","ends_at","entry_allowed","public_update","resolution"],
       document:"Work order",guestCancel:["new"]},
@@ -56,7 +63,7 @@ export const definition: AppDefinition = {
       fields:[{...location,required:true},select("unit_type","Use",["Executive suite","Office","Residential unit","Shared area"],"Executive suite"),
         text("code","Suite or unit number"),text("floor","Floor"),customer,note("entry_notes","Access notes"),publish]},
     {...site("Property","Properties"),fields:[...site().fields,email,phone,text("after_hours_phone","After-hours contact"),{key:"after_hours_email",label:"After-hours inbox",type:"email"},
-      note("emergency_notes","Emergency and after-hours instructions"),price("approval_limit","Approval threshold")]},
+      note("emergency_notes","Emergency and after-hours instructions"),price("approval_limit","Approval threshold"),...resolutionTargets]},
   ],
   intake:[{key:"ticket",label:"Request maintenance",description:"Choose where the issue is and describe what needs attention.",
     button:"Submit maintenance request",kind:"ticket",status:"new",fields:["priority","category","description","entry_allowed","entry_notes","availability"],

@@ -1,3 +1,4 @@
+import { deadlineStatus } from "../lib/deadlines";
 import assert from "node:assert/strict";
 import test from "node:test";
 import { definition } from "../lib/definition";
@@ -63,4 +64,14 @@ test("phone numbers normalize country codes for transactional consent", () => {
   assert.equal(e164("(415) 555-0101"),"+14155550101");
   assert.equal(e164("+44 20 7946 0018"),"+442079460018");
   assert.equal(e164("not a phone"),"");
+});
+
+test("work order targets separate upcoming, overdue, and resolved work", () => {
+  const now = Date.parse("2026-07-07T15:00:00Z");
+  const ticket = {status:"new",data:{resolution_due_at:"2026-07-08T15:00:00Z"}};
+  assert.equal(deadlineStatus(ticket,now),"due_soon");
+  assert.equal(deadlineStatus(ticket,now-1),"later");
+  assert.equal(deadlineStatus(ticket,now+86400000),"overdue");
+  assert.equal(deadlineStatus({...ticket,status:"completed"},now+86400000),"resolved");
+  assert.equal(deadlineStatus({...ticket,data:{}},now),"no_target");
 });

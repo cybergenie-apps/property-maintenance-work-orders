@@ -9,6 +9,14 @@ Self-hostable requests, work orders, and vendor coordination for executive suite
 - Track assets and service history, inspection notes and follow-up work, recurring preventive plans, vendor insurance expiration, and work billed back to a tenant. Export costs for the operator's accounting workflow.
 - Track open work, approvals, completed work, billable amounts, and approximate turnaround in reports.
 
+## Resolution targets and overdue work
+
+Under **Properties**, set a resolution target in hours for each urgency you want to track. For example, set Routine to 72 hours, Urgent to 24 hours, and Emergency to 2 hours. The clock starts with the original request and uses elapsed hours, including nights and weekends. A blank setting leaves that urgency without an automatic target.
+
+Use **Work orders → Filter by target** to find overdue work or work due within the next 24 hours. A **Target date override** on the work order uses the end of that local date. Clear it to return to the property’s urgency-based schedule. Completed, closed, and cancelled work stay out of the deadline queues.
+
+Property setting changes apply to new requests. If a ticket changes urgency, property, or date override, its target is recalculated from its original creation time. Older tickets get a target the next time they are saved if a property policy or date override applies.
+
 ## Workflow screenshots
 
 These screenshots show the app in the seeded demo with fictional records.
@@ -55,8 +63,10 @@ The tenant’s portal shows the outcome after the assigned vendor completes the 
 
 The browser test submits a request with a photo, routes a cost through manager approval, schedules it for an assigned vendor, checks the vendor’s denial on another ticket, and verifies the completion note in the tenant portal. The database suite verifies row access and concurrent booking and reconciliation behavior. Automated tests use local Auth and database services with synthetic records, a simulated Stripe Checkout, and a local delivery queue.
 
+The browser test verifies the target assigned at intake, a manual date override in the overdue queue, and the next-24-hours filter.
+
 ## Workflow references
 
-[Building Engines work orders](https://www.buildingengines.com/operations/work-orders/) · [MRI Angus](https://www.mrisoftware.com/products/angus/) · [Property Meld requests](https://help.propertymeld.com/hc/en-us/articles/45827528593939-How-to-Create-Manage-and-Cancel-Meld-Requests)
+[Building Engines work orders](https://www.buildingengines.com/operations/work-orders/) · [MRI Angus](https://www.mrisoftware.com/products/angus/) · [Property Meld requests](https://help.propertymeld.com/hc/en-us/articles/45827528593939-How-to-Create-Manage-and-Cancel-Meld-Requests) · [Property Meld actionable insights](https://help.propertymeld.com/hc/en-us/articles/45926700631315-Actionable-Insights-Overview) · [MaintainX work order reports](https://help.getmaintainx.com/about-work-order-reports) · [openMAINT maintenance workflow](https://docs.cmdbuild.org/docs/overview/vertical-solutions/openmaint)
 
 The shared scope covers day-to-day first-party workflows. Vendor-operated marketplaces, live OTA and accounting sync, native mobile apps, payroll, and general-purpose website builders are separate products or integrations.

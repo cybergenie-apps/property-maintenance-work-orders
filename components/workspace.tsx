@@ -5,6 +5,7 @@ import Image from "next/image";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { definition } from "@/lib/definition";
+import { deadlineStatus } from "@/lib/deadlines";
 import type { AppDefinition, AppRecord, Conversion, Entity, Profile, RecordDraft } from "@/lib/model";
 import { closedStates, isOperator, labelFor, stringValue } from "@/lib/model";
 import { fieldToDraft } from "@/lib/validation";
@@ -190,6 +191,17 @@ type ImportResult = {row:number;title:string;status:string;detail?:string};
 
 function RecordsTable({entity,records,filtered,search,filter,zone,operator,older,limit,onSearch,onFilter,onOlder,onLimit,onOpen,reload}:TableProps) {
   const [importOpen,setImportOpen] = useState(false);
+  const [deadline,setDeadline] = useState("");
+  const [now,setNow] = useState(() => Date.now());
+  const showDeadlines = operator && entity.key === "ticket";
+  useEffect(() => {
+    if (!showDeadlines) return;
+    const ticker = window.setInterval(() => setNow(Date.now()), 60000);
+    return () => window.clearInterval(ticker);
+  },[showDeadlines]);
+  const rows = showDeadlines && deadline
+    ? filtered.filter((row) => deadlineStatus(row, now) === deadline)
+    : filtered;
   const [file,setFile] = useState("");
   const [importResult,setImportResult] = useState<ImportResult[]>([]);
   const [error,setError] = useState("");
@@ -212,6 +224,13 @@ function RecordsTable({entity,records,filtered,search,filter,zone,operator,older
         <option value="">All active statuses</option>
         {entity.states.map((state) => <option key={state} value={state}>{labelFor(state)}</option>)}
       </select>
+      {showDeadlines ? <select aria-label="Filter by target" value={deadline} onChange={(event) => setDeadline(event.target.value)}>
+        <option value="">All targets</option>
+        <option value="overdue">Overdue</option>
+        <option value="due_soon">Due within 24 hours</option>
+        <option value="later">Due later</option>
+        <option value="no_target">No target</option>
+      </select> : null}
       <label className="toggle-line toolbar-toggle"><input type="checkbox" checked={older} onChange={(event) => onOlder(event.target.checked)}/><span>Archived</span></label>
       {operator ? <div className="table-actions">
         <button className="button subtle small" onClick={() => {setImportOpen(!importOpen);setError("");setImportResult([]);setFile("");}}>Import CSV</button>
@@ -231,12 +250,14 @@ function RecordsTable({entity,records,filtered,search,filter,zone,operator,older
       {importResult.length ? <ul className="import-results">{importResult.map((row) => <li key={row.row}>{row.row}. {row.title} · {row.status}
         {row.detail ? " · "+row.detail:""}</li>)}</ul>:null}
     </div>:null}
-    {filtered.length ? <div className="table-scroll"><table>
+    {rows.length ? <div className="table-scroll"><table>
       <thead><tr><th scope="col">{entity.label}</th><th scope="col">Status</th>
+        {showDeadlines ? <th scope="col">Resolution target</th> : null}
         {hasSchedule ? <th scope="col">Scheduled</th>:null}
         {hasMoney ? <th scope="col" className="numeric">Total</th>:null}
         <th scope="col" className="column-updated">Updated</th><th scope="col"><span className="sr-only">Open</span></th></tr></thead>
-      <tbody>{filtered.slice(0,limit).map((row) => {
+      <tbody>{rows.slice(0,limit).map((row) => {
+        const target = showDeadlines ? deadlineStatus(row, now) : undefined;
         const detail = records.find(({id}) => id === row.customer_id)?.title ??
           records.find(({id}) => id === row.location_id)?.title ?? stringValue(row.data.description);
         return <tr key={row.id}>
@@ -244,6 +265,12 @@ function RecordsTable({entity,records,filtered,search,filter,zone,operator,older
             <span className="record-mark"><Glyph name={entity.icon} size={17}/></span>
             <span><strong>{row.title}</strong>{detail ? <small>{detail}</small>:null}</span></button></td>
           <td><Status value={row.status}/></td>
+          {showDeadlines ? <td className="nowrap">
+            {target === "overdue" || target === "due_soon" ? <Status value={target}/> : null}
+            <span className="target-time">{row.data.due_on
+              ? displayDate(stringValue(row.data.due_on),"UTC",false) + " · End of day"
+              : displayDate(stringValue(row.data.resolution_due_at),stringValue(row.data.timezone) || zone)}</span>
+          </td> : null}
           {hasSchedule ? <td className="nowrap">{displayDate(row.starts_at,stringValue(row.data.timezone)||zone)}</td>:null}
           {hasMoney ? <td className="numeric">{row.amount_cents ? Money(row.amount_cents) : "—"}</td>:null}
           <td className="muted nowrap column-updated">{displayDate(row.updated_at,zone,false)}</td>
@@ -251,8 +278,8 @@ function RecordsTable({entity,records,filtered,search,filter,zone,operator,older
         </tr>;
       })}</tbody>
     </table></div> : <div className="empty-state"><span className="feature-icon"><Glyph name={entity.icon} size={22}/></span>
-      <h2>No {entity.plural.toLowerCase()} to show</h2><p>{search||filter ? "Try another search or status.":"New records will appear here as they are created."}</p></div>}
-    {filtered.length > limit ? <div className="table-footer"><button className="button subtle" onClick={onLimit}>Show more</button></div>:null}
-    {filtered.length ? <div className="record-count">{filtered.length} {filtered.length === 1 ? "record" : "records"}</div>:null}
+      <h2>No {entity.plural.toLowerCase()} to show</h2><p>{search||filter||deadline ? "Try another search or filter.":"New records will appear here as they are created."}</p></div>}
+    {rows.length > limit ? <div className="table-footer"><button className="button subtle" onClick={onLimit}>Show more</button></div>:null}
+    {rows.length ? <div className="record-count">{rows.length} {rows.length === 1 ? "record" : "records"}</div>:null}
   </div>;
 }

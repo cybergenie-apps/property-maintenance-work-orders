@@ -155,6 +155,11 @@ export function RecordEditor({entity,record,initial,records,people,profile,zone,
       {error ? <Failure>{error}</Failure>:null}
       {notice ? <p className="notice" role="status">{notice}</p>:null}
       {tab==="details" ? <>
+        {operator && record?.kind==="ticket" && record.data.resolution_due_at ? <p className="notice">
+          Resolution target: {record.data.due_on
+            ? displayDate(stringValue(record.data.due_on),"UTC",false) + " · End of local day"
+            : displayDate(stringValue(record.data.resolution_due_at),timeZone)}
+        </p> : null}
         {editable ? <form id="record-form" onSubmit={save}>
           <div className="form-grid">
             <label className="field"><span>Name</span><input required value={title} maxLength={180} readOnly={!operator}

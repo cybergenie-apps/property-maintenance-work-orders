@@ -209,6 +209,7 @@ testWithGuest("category workflow from public form to a persisted outcome",async 
     await dialog(page).getByLabel("Assigned team member",{exact:true}).selectOption({label:"Sam Rivera"});
     await timeFields(page);
     const ticket = await save(page,"Save changes");
+    expect(Date.parse(String(ticket.data.resolution_due_at)) - Date.parse(ticket.created_at)).toBe(72 * 3600000);
     await expect(dialog(page).getByText("Scheduled",{exact:true}).first()).toBeVisible();
     await page.screenshot({path:"artifacts/scheduled-work-order.png",animations:"disabled",fullPage:true});
     const vendorContext = await page.context().browser()!.newContext({baseURL:process.env.APP_URL});
@@ -281,6 +282,19 @@ testWithGuest("category workflow from public form to a persisted outcome",async 
     return;
   }
   throw new Error("Unknown application workflow");
+});
+
+test("property deadlines support manual targets and an overdue queue",async ({page}) => {
+  await signIn(page);
+  await page.getByTestId("nav-ticket").click();
+  await page.getByLabel("Filter by target").selectOption("overdue");
+  const overdue = page.getByRole("row").filter({hasText:"Door closer replacement"});
+  await expect(overdue.getByText("Overdue",{exact:true})).toBeVisible();
+  await expect(overdue.getByText(/End of day/)).toBeVisible();
+  await expect(page.locator(".table-record").filter({hasText:"Suite temperature check"})).toHaveCount(0);
+  await page.screenshot({path:"artifacts/overdue-work-orders.png",animations:"disabled",fullPage:true});
+  await page.getByLabel("Filter by target").selectOption("due_soon");
+  await expect(page.locator(".table-record").filter({hasText:"Suite temperature check"})).toBeVisible();
 });
 
 test("signed webhook boundary and local outbox reject unauthorized calls",async ({page}) => {

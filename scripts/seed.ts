@@ -50,7 +50,7 @@ const locationName = ({
 } as Record<string,string>)[definition.slug];
 const site = await add("site","location",locationName,"active",{timezone:"America/Los_Angeles",address:"100 Demo Avenue",
   description:"Synthetic location used for local evaluation.",emergency_notes:"Contact the building office for urgent access.",
-  after_hours_phone:"+14155550117"});
+  after_hours_phone:"+14155550117",routine_resolution_hours:72,urgent_resolution_hours:24,emergency_resolution_hours:2});
 const remote = await add("remote","location","North location","active",{timezone:"America/New_York",address:"200 Demo Avenue"});
 const member = await add("member","customer","Avery Morgan","active",{email:guestEmail,phone:"+14155550101",sms_consent:true,company:"Avery Design"});
 const other = await add("other","customer","Rowan Ellis","active",{email:otherEmail,phone:"+14155550103"});
@@ -96,7 +96,8 @@ if (definition.slug === "tenant-maintenance") {
   const company = await add("vendorCompany","vendor_company","West Bay Mechanical","active",{email:vendorEmail,assignee:vendor,specialty:"HVAC",location:site.id});
   await add("primary","ticket","Suite temperature check","scheduled",{...base,unit:suite.id,asset:asset.id,vendor:company.id,assignee:vendor,
     starts_at:when(2),ends_at:when(2,19),category:"HVAC",priority:"Urgent",description:"Tenant reports poor airflow.",public_update:"Vendor visit confirmed.",internal_notes:"Synthetic internal note."});
-  await add("second","ticket","Door closer replacement","awaiting_approval",{...base,unit:suite.id,estimate:"95",description:"Door fails to latch."});
+  await add("second","ticket","Door closer replacement","awaiting_approval",{...base,unit:suite.id,estimate:"95",description:"Door fails to latch.",
+    due_on:new Date(Date.now()-3*86400000).toISOString().slice(0,10)});
   await add("otherRecord","ticket","Private suite work order","new",{customer:other.id,location:remote.id,unit:otherUnit.id,description:"Restricted request.",internal_notes:"Restricted synthetic detail."});
   await add("inspection","inspection","Quarterly common-area walk","planned",{location:site.id,unit:common.id,starts_at:when(1),checklist:"Check exits\nCheck air flow"});
   await add("plan","preventive","Lobby filter replacement","active",{location:site.id,unit:common.id,asset:asset.id,vendor:company.id,

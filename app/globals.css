@@ -234,6 +234,7 @@ tbody tr:hover { background:#f8faf8; }
 .table-record { display:flex;align-items:center;gap:8px; text-align:left; border:0;background:transparent;padding:0;width:100%;white-space:normal; }
 .table-record small { display:block; max-width:45ch; overflow:hidden;text-overflow:ellipsis;white-space:nowrap; }
 .table-footer,.record-count { padding:8px 11px;border-top:1px solid var(--line); }
+.target-time { display:block; margin-top:.25rem; color:var(--muted); font-size:.82rem; }
 .record-count { font-size:.79rem;color:var(--muted); }
 .import-panel { padding:13px;border-top:1px solid var(--line); }
 .import-panel .actions { margin-top:9px; }
