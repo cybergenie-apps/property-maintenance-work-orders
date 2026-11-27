@@ -14,7 +14,7 @@ type CatalogResponse = {
   options:{id:string;kind:string;activity:string;title:string;amount:number}[];
 };
 
-export function PublicRequest({initialMode,pass}:{initialMode?:string;pass?:string}) {
+export function PublicRequest({initialMode,pass,defaultZone}:{initialMode?:string;pass?:string;defaultZone:string}) {
   const router = useRouter();
   const [mode,setMode] = useState<Intake>(app.intake.find((item) => item.key === initialMode) ?? app.intake[0]);
   const [catalog,setCatalog] = useState<CatalogResponse|null>(null);
@@ -40,7 +40,7 @@ export function PublicRequest({initialMode,pass}:{initialMode?:string;pass?:stri
   const entity = app.entities.find((item) => item.key === mode.kind)!;
   const offers = catalog?.catalog[mode.key] ?? [];
   const selected = offers.find((item) => item.id === offer);
-  const timezone = stringValue(selected?.detail.timezone) || "America/Los_Angeles";
+  const timezone = stringValue(selected?.detail.timezone) || defaultZone;
   const fields = entity.fields.filter((field) => mode.fields.includes(field.key));
   const optionChoices = (kind:string) => (catalog?.options ?? []).filter((item) => item.kind === kind && item.activity === selected?.detail.activity)
     .map((item) => ({id:item.id,title:item.title+" · "+Money(item.amount)}));
