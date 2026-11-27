@@ -16,7 +16,7 @@ const uniqueEmail = (prefix:string) => prefix+"-"+randomUUID().slice(0,8)+"@exam
 
 const testWithGuest = test.extend<{guest:Page}>({
   guest: async ({browser,baseURL},runWithGuest) => {
-    const page = await browser.newPage({baseURL});
+    const page = await browser.newPage({baseURL,viewport:{width:1360,height:940}});
     try { await runWithGuest(page); }
     finally { await page.close(); }
   },
@@ -196,6 +196,7 @@ testWithGuest("category workflow from public form to a persisted outcome",async 
     await chooseRow(page,"ticket",title);
     await dialog(page).getByRole("button",{name:"Activity",exact:true}).click();
     await expect(dialog(page).getByRole("link",{name:"cyber-genie.png"})).toBeVisible();
+    await page.screenshot({path:"artifacts/request-activity.png",animations:"disabled",fullPage:true});
     await dialog(page).getByRole("button",{name:"Details",exact:true}).click();
     await dialog(page).getByLabel("Status",{exact:true}).selectOption("triaged");
     await save(page,"Save changes");
@@ -208,6 +209,8 @@ testWithGuest("category workflow from public form to a persisted outcome",async 
     await dialog(page).getByLabel("Assigned team member",{exact:true}).selectOption({label:"Sam Rivera"});
     await timeFields(page);
     const ticket = await save(page,"Save changes");
+    await expect(dialog(page).getByText("Scheduled",{exact:true}).first()).toBeVisible();
+    await page.screenshot({path:"artifacts/scheduled-work-order.png",animations:"disabled",fullPage:true});
     const vendorContext = await page.context().browser()!.newContext({baseURL:process.env.APP_URL});
     const vendor = await vendorContext.newPage();
     try {
@@ -222,6 +225,7 @@ testWithGuest("category workflow from public form to a persisted outcome",async 
     } finally { await vendorContext.close(); }
     await guest.goto(portal);
     await expect(guest.getByText("Door closer adjusted.",{exact:true})).toBeVisible();
+    await guest.screenshot({path:"artifacts/tenant-completion.png",animations:"disabled",fullPage:true});
     return;
   }
   if (slug === "tour-booking") {
