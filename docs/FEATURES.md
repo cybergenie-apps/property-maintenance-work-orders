@@ -51,6 +51,12 @@ The tenant’s portal shows the outcome after the assigned vendor completes the 
 
 ![Tenant portal showing the completed work order and the door closer repair note](screenshots/tenant-completion.png)
 
+### Find overdue work orders
+
+The overdue queue helps the property team see work that needs attention.
+
+![Work orders filtered to an overdue door closer repair with a manual target date](screenshots/overdue-work-orders.png)
+
 ## Shared features
 
 - Private staff workspace, date and location controls, scoped access, responsive forms, and a printable view where an operational document is useful.
