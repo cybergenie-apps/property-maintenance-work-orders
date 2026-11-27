@@ -113,8 +113,8 @@ export function PublicRequest({initialMode,pass}:{initialMode?:string;pass?:stri
         {mode.waitlist ? <label className="toggle-line wide"><input type="checkbox" checked={waitlist}
           onChange={(event) => setWaitlist(event.target.checked)}/><span>Join the waitlist if this time is full</span></label> : null}
         {mode.kind === "ticket" ? <label className="field wide"><span>Photo (optional)</span>
-          <input type="file" accept="image/png,image/jpeg,image/webp" onChange={(event) => setFile(event.target.files?.[0] ?? null)}/>
-          <small>Use a photo smaller than 4 MB.</small></label> : null}
+          <input type="file" aria-label="Photo (optional)" aria-describedby="ticket-photo-help" accept="image/png,image/jpeg,image/webp" onChange={(event) => setFile(event.target.files?.[0] ?? null)}/>
+          <small id="ticket-photo-help">Use a photo smaller than 4 MB.</small></label> : null}
       </div>
       {fields.some((field) => field.type === "datetime") ? <p className="muted">Times shown in {timezone.replaceAll("_"," ")}.</p> : null}
       <div className="actions">
