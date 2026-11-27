@@ -9,6 +9,40 @@ Self-hostable requests, work orders, and vendor coordination for executive suite
 - Track assets and service history, inspection notes and follow-up work, recurring preventive plans, vendor insurance expiration, and work billed back to a tenant. Export costs for the operator's accounting workflow.
 - Track open work, approvals, completed work, billable amounts, and approximate turnaround in reports.
 
+## Workflow screenshots
+
+These screenshots show the app in the seeded demo with fictional records.
+
+### Maintenance overview
+
+Property staff can spot open requests, approval queues, and upcoming visits.
+
+![Property staff dashboard with open work orders, items awaiting approval, and the upcoming schedule](screenshots/desktop-workspace.png)
+
+### Submit a tenant request
+
+A tenant selects the suite or shared area, describes the issue, and can attach a photo.
+
+![Mobile maintenance request form with suite selection and a photo upload field](screenshots/mobile-request.png)
+
+### Review a tenant attachment
+
+Staff can confirm the photo arrived and review the activity attached to the work order.
+
+![Work order activity panel showing the tenant’s uploaded attachment](screenshots/request-activity.png)
+
+### Assign and schedule the work
+
+Once the estimate is approved, staff can assign the visit and set its time.
+
+![Work order editor showing a scheduled repair and its assignment details](screenshots/scheduled-work-order.png)
+
+### Show the tenant the completed repair
+
+The tenant’s portal shows the outcome after the assigned vendor completes the work.
+
+![Tenant portal showing the completed work order and the door closer repair note](screenshots/tenant-completion.png)
+
 ## Shared features
 
 - Private staff workspace, date and location controls, scoped access, responsive forms, and a printable view where an operational document is useful.
