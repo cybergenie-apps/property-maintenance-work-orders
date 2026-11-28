@@ -67,12 +67,56 @@ The overdue queue helps the property team see work that needs attention.
 
 ## How to verify
 
-The browser test submits a request with a photo, routes a cost through manager approval, schedules it for an assigned vendor, checks the vendor’s denial on another ticket, and verifies the completion note in the tenant portal. The database suite verifies row access and concurrent booking and reconciliation behavior. Automated tests use local Auth and database services with synthetic records, a simulated Stripe Checkout, and a local delivery queue.
+Run `npm run check` for lint, types, unit tests and a production build. With a fresh local Supabase database and demo seed, run `npm run test:db` and `npm run test:e2e`. See [deployment and local setup](DEPLOY.md) for the required environment. The suites use fictional records and simulated providers.
 
-The browser test verifies the target assigned at intake, a manual date override in the overdue queue, and the next-24-hours filter.
+The browser suite exercises public requests and property-specific questions, vendor assignment and access, deadline queues, a work order with required photo evidence, a retried labor timer and reporting. The original request stays available to the tenant throughout.
 
 ## Workflow references
 
 [Building Engines work orders](https://www.buildingengines.com/operations/work-orders/) · [MRI Angus](https://www.mrisoftware.com/products/angus/) · [Property Meld requests](https://help.propertymeld.com/hc/en-us/articles/45827528593939-How-to-Create-Manage-and-Cancel-Meld-Requests) · [Property Meld actionable insights](https://help.propertymeld.com/hc/en-us/articles/45926700631315-Actionable-Insights-Overview) · [MaintainX work order reports](https://help.getmaintainx.com/about-work-order-reports) · [openMAINT maintenance workflow](https://docs.cmdbuild.org/docs/overview/vertical-solutions/openmaint)
 
 The shared scope covers day-to-day first-party workflows. Vendor-operated marketplaces, live OTA and accounting sync, native mobile apps, payroll, and general-purpose website builders are separate products or integrations.
+
+## Property triage and assignment notices
+
+Open **Property triage** to review emergencies, overdue items, upcoming visits and completed work by property. Select a queue to open its work and use **Refresh** for changes made by other team members.
+
+Assign the work order to an active team member or vendor with workspace access. The change queues an email linking to their assigned work and logs the notice on the order. Reassigning work suppresses the pending notice for the previous assignee.
+
+## Request intake and linked work orders
+
+Open **Maintenance requests** to review the tenant’s original request and attached photos. Accept the request and select **Create linked work order** for each job. The work orders keep independent schedules and approvals, while the tenant follows them from the original request link.
+
+Attach a **Procedure** when work needs a standard set of results. The work order keeps a snapshot of the procedure selected for it. Enter results in the listed order before completion. **Work costs** can track labor, materials, and vendors against the order. **Occupancy history** stores lease dates and account references by suite.
+
+## Property teams, forms and labor
+
+Create a **Property team** with a lead and eligible people. Select it on a work order and add any additional assignees. Work remains attached to the original request, with assigned access for the lead and helpers. Review changes under **Activity**.
+
+In **Properties**, define optional intake and completion questions. Enter a line per question using `Label | Text, Number or Yes/No | Required or Optional`. A request keeps its original answers when the property changes its questions. The work order validates required completion answers before it can close. A procedure can require a confirmation, reading, note, answer or photo. Choose a person from the work order assignments to own a step.
+
+Start **Labor timer** on an assigned work order and stop it to post time at that property’s default rate. Enter other labor, vendor or materials costs in **Work costs**. The posted total is shown against the approved estimate. To download the posted entries and the approved amount, use **Download work order costs**.
+
+In **Escalation rules**, choose a property, urgency, hours beyond the target and the person receiving the work. Preview rules and review previous action under **Escalation preview and history**. An active rule records one action per work order. Set property-specific workflow labels and display order under **Workflow labels**.
+
+Enable preventive reminders per property and schedule an eligible visit. The tenant can choose optional email reminders on their request link and provide feedback after the request is resolved.
+
+Use **Reports** to compare work orders completed during a date range, resolution targets, preventive work and posted costs. Rows can be exported as CSV. Start a new tenancy from the suite and record the end date before beginning an overlapping tenancy.
+
+## Updated workflow screenshots
+
+### Property triage
+
+![The triage board organizes current work by property, emergency, due date and visit.](screenshots/property-triage.png)
+
+### Property form
+
+![The tenant can answer additional questions for the selected property.](screenshots/property-questionnaire.png)
+
+### Work order checklist
+
+![A completed procedure shows typed steps and its attached photo evidence.](screenshots/procedure-evidence.png)
+
+### Operations report
+
+![The workspace shows dated metrics and the records included in the CSV export.](screenshots/operations-report.png)

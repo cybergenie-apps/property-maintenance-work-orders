@@ -1,15 +1,16 @@
+import { verifyMaintenanceReminder } from "./maintenance-notices";
 import { createHmac, timingSafeEqual } from "node:crypto";
 import { z } from "zod";
 import { admin, appOrigin, integrationsMode, must } from "./database";
 import { newToken, tokenHash } from "./intake";
 import type { AppRecord, MessageRow, Profile } from "./model";
-import { labelFor, stringValue } from "./model";
+import { labelFor, stringValue, valueArray } from "./model";
 import { assertOperator, assertReader, definition, recordById } from "./records";
 import { AppError, e164, parse } from "./validation";
 
 export async function queueMessage(
   row: AppRecord,
-  input: {channel:"email"|"sms";subject:string;body:string;due?:string;link?:boolean;dedup?:string},
+  input: {channel:"email"|"sms";subject:string;body:string;due?:string;link?:boolean;dedup?:string;expectedVisit?:string;expectedVisitAt?:string},
   profile?:Profile,
 ) {
   if (profile) {
@@ -37,7 +38,7 @@ export async function queueMessage(
   }
   if (input.channel === "sms") body += "\nReply STOP to opt out.";
   const fields = {record_id:row.id,channel:input.channel,recipient,subject:input.subject,body:body.slice(0,4000),
-    due_at:input.due ?? new Date().toISOString(),dedup_key:input.dedup ?? null};
+    due_at:input.due ?? new Date().toISOString(),dedup_key:input.dedup ?? null,expected_visit:input.expectedVisit??null,expected_visit_at:input.expectedVisitAt??null};
   if (input.dedup) must(await db.from("app_messages").upsert(fields,{onConflict:"dedup_key",ignoreDuplicates:true}));
   else must(await db.from("app_messages").insert(fields));
   return {status:"queued"};
@@ -56,7 +57,7 @@ export async function queueUpdate(row:AppRecord,reason:string) {
 }
 
 export async function queueMaintenanceAlert(row:AppRecord) {
-  if (row.kind !== "ticket" || !row.location_id || !["Emergency","Urgent"].includes(stringValue(row.data.priority))) return;
+  if (row.kind !== "request" || !row.location_id || !["Emergency","Urgent"].includes(stringValue(row.data.priority))) return;
   const db = admin();
   const site = await recordById(db,row.location_id);
   const timezone = stringValue(site.data.timezone) || "America/Los_Angeles";
@@ -77,6 +78,15 @@ export async function queueMaintenanceAlert(row:AppRecord) {
 
 async function deliver(job:MessageRow) {
   const db = admin();
+  let text = job.body;
+  if(!await verifyMaintenanceReminder(db,job))return {status:"suppressed",id:null};
+  if (job.assignment_version != null) {
+    const record = await recordById(db,job.record_id);
+    const current=job.assignment_profile ? record.assignee_id===job.assignment_profile ||
+      valueArray(record.data.helper_ids).includes(job.assignment_profile) : record.data.assignment_version===job.assignment_version;
+    if (!current || ["completed","closed","cancelled"].includes(record.status)) return {status:"suppressed",id:null};
+    text += "\n\nOpen the assigned work order: " + appOrigin() + "/workspace?record=" + record.id;
+  }
   if (job.channel === "sms") {
     const blocked = must(await db.from("app_sms_opt_out").select("phone").eq("phone",job.recipient).maybeSingle());
     const record = await recordById(db,job.record_id);
@@ -94,7 +104,7 @@ async function deliver(job:MessageRow) {
     if (!key || !from) throw new AppError("Configure Resend before sending email.",503,"CONFIG");
     const response = await fetch("https://api.resend.com/emails",{
       method:"POST",headers:{"Authorization":"Bearer "+key,"Content-Type":"application/json","Idempotency-Key":job.id},
-      body:JSON.stringify({from,to:[job.recipient],subject:job.subject,text:job.body}),
+      body:JSON.stringify({from,to:[job.recipient],subject:job.subject,text}),
       signal:AbortSignal.timeout(12000),
     });
     if (!response.ok) throw new AppError("Resend returned status " + response.status + ".",502,"PROVIDER");

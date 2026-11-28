@@ -1,3 +1,5 @@
+import { procedureEntries,procedureSteps,validateProcedureEntry } from "./procedure";
+import { propertyForm,savedPropertyForm,validatePropertyAnswers } from "./property-forms";
 import { randomUUID } from "node:crypto";
 import { definition as appDefinition } from "./definition";
 import { admin, first, must, type AdminClient } from "./database";
@@ -34,7 +36,7 @@ export function assertManager(profile: Profile) {
   if (profile.role !== "owner" && profile.role !== "manager") throw new AppError("This action requires a manager.",403,"ACCESS");
 }
 
-export const vendorFields = new Set(["starts_at","ends_at","resolution"]);
+export const vendorFields = new Set(["starts_at","ends_at","resolution","procedure_results","completion_answers"]);
 export const vendorStatuses = new Set(["scheduled","in_progress","completed"]);
 
 type Prepared = {
@@ -136,6 +138,7 @@ export async function prepareRecord(
         throw new AppError("Vendors can update scheduling and completion on assigned work orders.",403,"ACCESS");
       }
     } else assertOperator(profile);
+    if(["maintenance_label","routing_rule"].includes(entity.key))assertManager(profile);
     if (entity.key === "ticket" && previous?.status !== status && status === "approved") assertManager(profile);
   }
   if (profile && previous?.kind === "pass" && previous.status !== status && ["active","paused","ended"].includes(status)) {
@@ -177,7 +180,21 @@ export async function prepareRecord(
   }
   if (customer && entity.fields.some((field) => field.key === "customer")) data.customer = customer;
 
-  const assignee = referenceId(data.assignee);
+  const team=entity.key==="ticket"?references.get(stringValue(data.team)):undefined;
+  if(team && (team.location_id!==location||team.status!=="active") && previous?.data.team!==team.id)
+    throw new AppError("Choose an active team at this property.");
+  const assignee = referenceId(data.assignee)??team?.assignee_id??null;
+  if(entity.key==="ticket" || entity.key==="maintenance_team") {
+    const changed=!previous || previous.data.team!==data.team || JSON.stringify(previous.data.helpers)!==JSON.stringify(data.helpers);
+    const members=entity.key==="maintenance_team"?valueArray(data.members):changed?
+      [...new Set([...valueArray(data.helpers),...valueArray(team?.data.members)])]:valueArray(previous?.data.helper_ids);
+    if(members.length) {
+      const profiles=must(await db.from("app_profiles").select("id,role,active,location_id").in("id",members))??[];
+      if(members.some(id=>!profiles.some(person=>person.id===id && person.active && person.role!=="customer" &&
+        (!person.location_id||person.location_id===location)))) throw new AppError("Choose active people assigned to this property.");
+    }
+    if(entity.key==="ticket") data.helper_ids=members.filter(id=>id!==assignee);
+  }
   if (assignee) {
     const assigneeProfile = must(await db.from("app_profiles").select("id,role,active,location_id").eq("id",assignee).maybeSingle()) as Profile | null;
     if (!assigneeProfile?.active || assigneeProfile.role === "customer" ||
@@ -197,6 +214,67 @@ export async function prepareRecord(
   }
   if (previous?.status !== status && ["closed","completed","complete"].includes(status)) data.completed_at = new Date().toISOString();
 
+  if (entity.key==="ticket" && parent && !["accepted","resolved"].includes(parent.status)) {
+    throw new AppError("Accept the maintenance request before creating its work orders.",409,"APPROVAL");
+  }
+  if(entity.key==="maintenance_label"&&!entityFor(stringValue(data.target)).states.includes(stringValue(data.stage)))
+    throw new AppError("Use an existing status key for that workflow.");
+  if(entity.key==="location") {
+    propertyForm(data.request_questions);
+    propertyForm(data.completion_questions);
+  }
+  if(entity.key==="ticket" && location) {
+    const property=previous?.data.completion_schema?null:await recordById(db,location);
+    const questions=previous?.data.completion_schema?savedPropertyForm(previous.data.completion_schema):
+      propertyForm(property?.data.completion_questions);
+    if(questions.length) {
+      data.completion_schema=JSON.stringify(questions);
+      data.completion_answers=JSON.stringify(validatePropertyAnswers(questions,draft.data?.completion_answers??previous?.data.completion_answers,
+        ["completed","closed"].includes(status)));
+    }
+  }
+  if(entity.key==="procedure")procedureSteps(data.procedure_steps);
+  if(entity.key==="ticket"&&!data.procedure&&previous?.data.procedure_snapshot)
+    throw new AppError("Keep the saved procedure on the work order to preserve its evidence.");
+  if(entity.key==="ticket"&&data.procedure) {
+    const template=references.get(stringValue(data.procedure));
+    const changed=!previous||previous.data.procedure!==data.procedure;
+    if(changed) {
+      if(previous) {
+        data.procedure_results="[]";
+        data.procedure_owners="[]";
+      }
+      data.procedure_snapshot=stringValue(template?.data.procedure_steps);
+      data.procedure_revision=template?template.id+":"+template.version:null;
+    }
+    const steps=procedureSteps(data.procedure_snapshot);
+    const answers=procedureEntries(data.procedure_results);
+    const owners=procedureEntries(data.procedure_owners);
+    const assignees=[assignee,...valueArray(data.helper_ids)];
+    if(owners.some(owner=>owner&&!assignees.includes(owner)))throw new AppError("A step owner must be assigned to this work order.");
+    if(profile?.role==="vendor") {
+      const earlier=procedureEntries(previous?.data.procedure_results);
+      if(steps.some((_,index)=>owners[index]&&owners[index]!==profile.id&&(answers[index]??"")!==(earlier[index]??"")))
+        throw new AppError("Update only steps assigned to you.",403);
+    }
+    const evidence=previous?.id?must(await db.from("app_files").select("procedure_step").eq("record_id",previous.id)
+      .not("procedure_step","is",null).limit(20))??[]:[];
+    if(steps.some((step,index)=>!validateProcedureEntry(step,answers[index]??"")))throw new AppError("Check the procedure answers.");
+    if(["completed","closed"].includes(status)&&steps.some((step,index)=>step.required&&(step.type==="photo"?
+      !evidence.some(file=>file.procedure_step===data.procedure_revision+":"+index):!answers[index]?.trim())))
+      throw new AppError("Complete every required procedure result before closing.",409,"PROCEDURE");
+  }
+  if(entity.key==="occupancy" && status==="ended" && !data.move_out) throw new AppError("Set the move-out date to end this occupancy.");
+  if(entity.key==="occupancy" && references.get(stringValue(data.unit))?.data.unit_type==="Shared area")
+    throw new AppError("Shared areas do not have occupants.");
+  if (entity.key==="occupancy" && data.move_out && stringValue(data.move_out)<stringValue(data.move_in)) {
+    throw new AppError("Move-out must be on or after move-in.");
+  }
+  if (entity.key==="work_cost" && data.cost_type==="Labor" && data.starts_at && data.ends_at) {
+    const minutes=(Date.parse(stringValue(data.ends_at))-Date.parse(stringValue(data.starts_at)))/60000;
+    if (minutes<=0) throw new AppError("Enter the labor start and stop times in the correct order.");
+    data.amount=Math.round(minutes/60*numberValue(data.rate));
+  }
   const start = occurrence?.starts_at ?? (stringValue(data.starts_at) || null);
   const end = occurrence?.ends_at ?? (stringValue(data.ends_at) || null);
   if (end) validScheduledTime(start,end);
@@ -289,7 +367,10 @@ export async function saveRecord(draft: RecordDraft, profile: Profile) {
 export async function listWorkspace(profile: Profile) {
   const db = admin();
   let query = db.from("app_records").select("*").order("created_at",{ascending:false}).limit(1000);
-  if (profile.role === "vendor") query = query.eq("assignee_id",profile.id);
+  if(profile.role==="vendor") {
+    const work=must(await db.rpc("app_vendor_work",{p_actor:profile.id})) as AppRecord[];
+    return work.map(row=>visibleRecord(profile,row));
+  }
   if (profile.role === "customer") {
     if (!profile.customer_id) return [];
     query = query.or("customer_id.eq." + profile.customer_id + ",id.eq." + profile.customer_id);
@@ -304,7 +385,7 @@ export async function listWorkspace(profile: Profile) {
 export function visibleRecord(profile: Profile,row:AppRecord):AppRecord {
   if (isOperator(profile)) return row;
   const fields = profile.role === "vendor" ? new Set([
-    ...entityFor(row.kind).expose ?? [],"entry_notes","availability","resolution","timezone",
+    ...entityFor(row.kind).expose ?? [],"entry_notes","availability","resolution","procedure_snapshot","procedure_revision","procedure_results","procedure_owners","completion_schema","completion_answers","timezone",
   ]) : new Set([...entityFor(row.kind).expose ?? [],"payment_status","paid_cents","timezone"]);
   if (row.kind === "customer") fields.add("email");
   return {...row, data:Object.fromEntries(Object.entries(row.data).filter(([key]) => fields.has(key)))};

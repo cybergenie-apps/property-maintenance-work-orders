@@ -1,3 +1,5 @@
+import { procedureEntries,procedureSteps } from "./procedure";
+import { contactPreference,scheduleMaintenanceReminders } from "./maintenance-notices";
 import { createHash, randomUUID } from "node:crypto";
 import { admin, first, integrationsMode, must } from "./database";
 import type { AppRecord, Charge, EventRow, FileRow, MessageRow, Profile, RecordDraft } from "./model";
@@ -17,7 +19,7 @@ export async function recordDetails(profile:Profile,id:string) {
   const db = admin();
   const row = await recordById(db,id);
   assertReader(profile,row);
-  const files = must(await db.from("app_files").select("id,filename,mime,created_at")
+  const files = must(await db.from("app_files").select("id,filename,mime,created_at,procedure_step")
     .eq("record_id",id).order("created_at",{ascending:false}).limit(30)) as FileRow[];
   if (profile.role === "customer") return {view:await portalView(db,row),files:[],events:[],messages:[],payments:[]};
   let eventQuery = db.from("app_events").select("id,actor_id,type,detail,created_at").eq("record_id",id);
@@ -29,7 +31,8 @@ export async function recordDetails(profile:Profile,id:string) {
     db.from("app_payments").select("*").eq("record_id",id).order("created_at",{ascending:false}).limit(20),
     db.from("app_credit_uses").select("pass_id").eq("pass_id",id).eq("cycle",row.data.credit_cycle ?? 0),
   ]);
-  return {files,events,messages:must(messageResult) as MessageRow[],
+  const feedback=["request","ticket"].includes(row.kind)?await contactPreference(db,row.id):null;
+  return {files,events,feedback,messages:must(messageResult) as MessageRow[],
     payments:must(paymentResult) as Charge[],creditsUsed:(must(creditResult) as unknown[]).length};
 }
 
@@ -69,13 +72,13 @@ function detectFile(bytes:Uint8Array) {
   return "";
 }
 
-export async function uploadFile(file:File,id:string|undefined,profile:Profile|undefined,token?:string) {
+export async function uploadFile(file:File,id:string|undefined,profile:Profile|undefined,token?:string,step?:number) {
   if (!file.size || file.size > 4*1024*1024) throw new AppError("Choose a file smaller than 4 MB.");
   const db = admin();
   let row:AppRecord;
   if (token) {
     row = await portalRecord(db,token);
-    if (row.kind !== "ticket" || !["new","triaged","scheduled","in_progress"].includes(row.status)) {
+    if (!["request","ticket"].includes(row.kind) || !["new","triaged","accepted","scheduled","in_progress"].includes(row.status)) {
       throw new AppError("This request is closed to photo uploads.",403);
     }
   } else {
@@ -83,15 +86,21 @@ export async function uploadFile(file:File,id:string|undefined,profile:Profile|u
     row = await recordById(db,id);
     assertReader(profile,row);
   }
+  const procedure=step===undefined?null:procedureSteps(row.data.procedure_snapshot)[step];
+  if(step!==undefined && (procedure?.type!=="photo"||!row.data.procedure_revision||!profile||token||
+    ["completed","closed","cancelled"].includes(row.status)))throw new AppError("Choose an editable photo step.",409);
+  const assigned=step===undefined?null:procedureEntries(row.data.procedure_owners)[step];
+  if(profile?.role==="vendor" && assigned && assigned!==profile.id)throw new AppError("This step has another owner.",403);
+  const procedureKey=procedure?String(row.data.procedure_revision)+":"+step:null;
   const existing = must(await db.from("app_files").select("id").eq("record_id",row.id).limit(20));
   if ((existing?.length ?? 0) >= 20) throw new AppError("This item already has 20 attachments.");
   const bytes = new Uint8Array(await file.arrayBuffer());
   const mime = detectFile(bytes);
-  if (!mime || token && mime === "application/pdf") throw new AppError("Use a JPEG, PNG, or WebP photo." + (token ? "" : " PDF is also supported."));
+  if (!mime || (token||procedure) && mime==="application/pdf") throw new AppError("Use a JPEG, PNG, or WebP photo." + (token ? "" : " PDF is also supported."));
   const key = row.id + "/" + randomUUID();
   const filename = file.name.replace(/[^a-zA-Z0-9._ -]/g,"_").slice(0,120) || "attachment";
   must(await db.storage.from("app-files").upload(key,bytes,{contentType:mime,upsert:false}));
-  const result = await db.from("app_files").insert({record_id:row.id,path:key,filename,mime}).select("id").single();
+  const result = await db.from("app_files").insert({record_id:row.id,path:key,filename,mime,procedure_step:procedureKey}).select("id").single();
   if (result.error) await db.storage.from("app-files").remove([key]);
   return must(result);
 }
@@ -140,7 +149,7 @@ export async function importRecords(kind:string,source:string,preview:boolean,pr
         const raw = row[field.key];
         if (raw === undefined || raw === "") continue;
         const value = raw.startsWith("'") && /^[=+\-@]/.test(raw.slice(1)) ? raw.slice(1) : raw;
-        data[field.key] = field.type === "lines" || field.type === "references" ? JSON.parse(value) as unknown : value;
+        data[field.key] = field.type === "lines" || field.type === "references" || field.type==="people" ? JSON.parse(value) as unknown : value;
       }
       const key = stableUuid("import:"+definition.slug+":"+kind+":"+(profile.location_id ?? "*")+":"+(row.import_key || JSON.stringify(row)));
       const exists = must(await db.from("app_records").select("id").eq("id",key).maybeSingle());
@@ -216,11 +225,11 @@ export async function processScheduledRecords() {
         body:"A balance is due on "+row.title+".",link:true,dedup:"invoice:"+row.id+":"+today});
     }
   }
-  return {expired:expired.length};
+  return {expired:expired.length,maintenanceReminders:await scheduleMaintenanceReminders(),escalations:must(await db.rpc("app_maintenance_run_escalations"))};
 }
 
 export async function publishUpdates(row:AppRecord,previous:AppRecord|undefined) {
-  const eventKinds = definition.slug === "tenant-maintenance" ? ["ticket"] : ["event","job","reservation","enrollment"];
+  const eventKinds = definition.slug === "tenant-maintenance" ? ["request","ticket"] : ["event","job","reservation","enrollment"];
   if (previous?.status !== row.status && row.customer_id && eventKinds.includes(row.kind)) {
     try { await queueUpdate(row,"status"); }
     catch (error) {

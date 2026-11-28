@@ -1,3 +1,8 @@
+import { billbackCsv } from "@/lib/maintenance-billback";
+import { previewMaintenanceRule } from "@/lib/maintenance-rules";
+import { tenantPreferences } from "@/lib/maintenance-notices";
+import { readWorkTimer,workTimer } from "@/lib/maintenance-clock";
+import { businessReport } from "@/lib/business-report";
 import { timingSafeEqual } from "node:crypto";
 import { z } from "zod";
 import { admin, appOrigin, integrationsMode, must } from "@/lib/database";
@@ -32,6 +37,10 @@ async function handleGet(request:Request, path:string[]) {
       const [records,team] = await Promise.all([listWorkspace(profile),teamDirectory(profile)]);
       return appResponse({profile,records,team,zone:defaultZone,mode:integrationsMode()});
     }
+    case "business-report": return appResponse(await businessReport(await actor(),url.searchParams));
+    case "maintenance/bill-back": return billbackCsv(await actor(),parse(uuid,url.searchParams.get("id")));
+    case "maintenance/rule": return appResponse(await previewMaintenanceRule(await actor(),parse(uuid,url.searchParams.get("id"))));
+    case "maintenance/clock": return appResponse(await readWorkTimer(await actor(),parse(uuid,url.searchParams.get("id"))));
     case "public":
       return appResponse(await publicCatalog());
     case "portal": {
@@ -117,7 +126,8 @@ async function handlePost(request:Request, path:string[]) {
     if (!(file instanceof File)) throw new AppError("Choose a file.");
     const id = parse(uuid.optional(),form.get("id") ?? undefined);
     const permit = parse(token.optional(),form.get("token") ?? undefined);
-    return appResponse(await uploadFile(file,id,permit ? undefined : await actor(),permit),201);
+    const step=form.has("step")?parse(z.coerce.number().int().min(0).max(15),form.get("step")):undefined;
+    return appResponse(await uploadFile(file,id,permit ? undefined : await actor(),permit,step),201);
   }
   const input = await jsonBody(request);
   if (action === "auth") return doAuth(input);
@@ -150,8 +160,10 @@ async function handlePost(request:Request, path:string[]) {
       command:z.enum(["portal","pause","resume","cancel"])}),input);
     return appResponse(await manageSubscription(body,await permitCheckout(body)));
   }
+  if(action==="maintenance/preferences")return appResponse(await tenantPreferences(input));
   const profile = await actor();
   switch (action) {
+    case "maintenance/clock": return appResponse(await workTimer(profile,input));
     case "record": {
       const body = parse(draftSchema,input);
       const previous = body.id ? await recordById(admin(),body.id) : undefined;

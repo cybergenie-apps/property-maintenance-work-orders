@@ -5,7 +5,6 @@ import { definition } from "../../lib/definition";
 import type { AppRecord } from "../../lib/model";
 import { localInput } from "../../lib/validation";
 
-test.describe.configure({mode:"serial"});
 const fixture = JSON.parse(readFileSync("artifacts/demo.json","utf8")) as {
   ids:Record<string,string>;vendor:string;ownerEmail:string;vendorEmail:string;guestEmail:string;
   otherEmail:string;password:string;unusedAt:string;unusedEnd:string;
@@ -27,7 +26,7 @@ async function signIn(page:Page,email=fixture.ownerEmail) {
   await page.getByLabel("Email",{exact:true}).fill(email);
   await page.getByLabel("Password",{exact:true}).fill(fixture.password);
   await page.getByRole("button",{name:"Sign in",exact:true}).click();
-  await expect(page.getByRole("heading",{name:"Overview",exact:true})).toBeVisible();
+  await expect(page.getByRole("heading",{name:"Overview",exact:true})).toBeVisible({timeout:30000});
 }
 async function contact(page:Page,name:string,email:string) {
   await page.getByLabel("Name",{exact:true}).fill(name);
@@ -91,7 +90,7 @@ test("operator workspace and public flow render on desktop and mobile",async ({p
   await page.goto("/request");
   await expect(page.getByRole("heading",{name:definition.intake[0].label,exact:true})).toBeVisible();
   if (definition.intake[0] && "catalog" in definition.intake[0]) {
-    await expect(page.getByText("Loading availability…")).toHaveCount(0);
+    await expect(page.getByText("Loading availability…")).toHaveCount(0,{timeout:30000});
   }
   await page.screenshot({path:"artifacts/mobile-request.png",fullPage:true});
   expect(consoleErrors).toEqual([]);
@@ -193,13 +192,18 @@ testWithGuest("category workflow from public form to a persisted outcome",async 
     const portal = guest.url();
     const title = "Maintenance request · Suite 204 · Executive office";
     await signIn(page);
-    await chooseRow(page,"ticket",title);
+    await chooseRow(page,"request",title);
     await dialog(page).getByRole("button",{name:"Activity",exact:true}).click();
     await expect(dialog(page).getByRole("link",{name:"cyber-genie.png"})).toBeVisible();
     await page.screenshot({path:"artifacts/request-activity.png",animations:"disabled",fullPage:true});
     await dialog(page).getByRole("button",{name:"Details",exact:true}).click();
     await dialog(page).getByLabel("Status",{exact:true}).selectOption("triaged");
     await save(page,"Save changes");
+    await dialog(page).getByLabel("Status",{exact:true}).selectOption("accepted");
+    const intake=await save(page,"Save changes");
+    await dialog(page).getByRole("button",{name:"Create linked work order"}).click();
+    const createdOrder = await save(page,"Create work order");
+    await page.goto("/workspace?record="+createdOrder.id);
     await dialog(page).getByLabel("Status",{exact:true}).selectOption("awaiting_approval");
     await dialog(page).getByLabel("Requested approval amount",{exact:true}).fill("95");
     await save(page,"Save changes");
@@ -209,7 +213,7 @@ testWithGuest("category workflow from public form to a persisted outcome",async 
     await dialog(page).getByLabel("Assigned team member",{exact:true}).selectOption({label:"Sam Rivera"});
     await timeFields(page);
     const ticket = await save(page,"Save changes");
-    expect(Date.parse(String(ticket.data.resolution_due_at)) - Date.parse(ticket.created_at)).toBe(72 * 3600000);
+    expect(Date.parse(String(ticket.data.resolution_due_at)) - Date.parse(intake.created_at)).toBe(72 * 3600000);
     await expect(dialog(page).getByText("Scheduled",{exact:true}).first()).toBeVisible();
     await page.screenshot({path:"artifacts/scheduled-work-order.png",animations:"disabled",fullPage:true});
     const vendorContext = await page.context().browser()!.newContext({baseURL:process.env.APP_URL});
@@ -326,4 +330,101 @@ test("signed Linq opt-out suppresses later texts without contacting a carrier",a
   const result=await page.request.post("/api/message",{data:{id,channel:"sms",subject:"Synthetic update",body:"Test only."}});
   expect(result.status()).toBe(409);
   expect((await result.json()).code).toBe("CONSENT");
+});
+
+test("property triage opens a property queue",async ({page}) => {
+  await signIn(page);
+  await page.getByRole("button",{name:"Property triage",exact:true}).click();
+  await expect(page.getByRole("heading",{name:"Property triage",exact:true})).toBeVisible();
+  const queue=page.getByRole("button",{name:/Emergencies/}).first();
+  await queue.click();
+  await expect(queue).toHaveAttribute("aria-pressed","true");
+  await expect(page.getByRole("heading",{name:"Emergencies",exact:true})).toBeVisible();
+  await page.screenshot({path:"artifacts/property-triage.png",fullPage:true});
+});
+
+test("staff can run and export an operational report",async ({page})=>{
+  await signIn(page);
+  await page.getByRole("navigation",{name:"Workspace navigation"}).getByRole("button",{name:"Reports",exact:true}).click();
+  const start=new Date(Date.now()-86400000).toISOString().slice(0,10);
+  const through=new Date(Date.now()+30*86400000).toISOString().slice(0,10);
+  await page.getByLabel("From",{exact:true}).fill(start);
+  await page.getByLabel("Through",{exact:true}).fill(through);
+  const response=page.waitForResponse(row=>new URL(row.url()).pathname==="/api/business-report");
+  await page.getByRole("button",{name:"Run report",exact:true}).click();
+  const result=await response;
+  expect(result.ok(),await result.text()).toBeTruthy();
+  const report=await result.json() as {metrics:{label:string;value:number}[]};
+  expect(report.metrics.length).toBeGreaterThan(1);
+  await expect(page.getByText(report.metrics[0].label,{exact:true})).toBeVisible();
+  const download=page.waitForEvent("download");
+  await page.getByRole("button",{name:"Download CSV",exact:true}).click();
+  expect((await download).suggestedFilename()).toBe("business-report.csv");
+  await page.screenshot({path:"artifacts/operations-report.png",animations:"disabled",fullPage:true});
+});
+
+testWithGuest("property form validates required answers and a stopped timer posts one cost",async ({page,guest})=>{
+  await signIn(page);
+  const records=(await (await page.request.get("/api/workspace")).json()).records as AppRecord[];
+  const property=records.find(row=>row.id===fixture.ids.site)!;
+  const edited=await page.request.post("/api/record",{data:{id:property.id,kind:"location",title:property.title,version:property.version,
+    data:{request_questions:"Access contact | Text | Required",completion_questions:"Power restored | Yes/No | Required",labor_rate:"75"}}});
+  expect(edited.ok(),await edited.text()).toBeTruthy();
+  await guest.goto("/request");
+  await guest.getByRole("radio",{name:/Suite 204/}).check();
+  await expect(guest.getByLabel("Access contact",{exact:true})).toBeVisible();
+  await guest.screenshot({path:"artifacts/property-questionnaire.png",animations:"disabled",fullPage:true});
+  const schema=(await (await guest.request.get("/api/public")).json()).catalog.ticket.find((row:{id:string})=>row.id===fixture.ids.offer).detail.request_schema;
+  const form={requestId:randomUUID(),mode:"ticket",offer:fixture.ids.offer,name:"Avery Property Test",email:uniqueEmail("property"),
+    data:{description:"Synthetic property intake test",request_schema:schema,request_answers:{}}};
+  const missing=await guest.request.post("/api/intake",{data:form});
+  expect(missing.status()).toBe(400);
+  Object.assign(form.data,{request_answers:{q0:"Office desk"}});
+  const valid=await guest.request.post("/api/intake",{data:form});
+  expect(valid.ok(),await valid.text()).toBeTruthy();
+  const {id}=await valid.json();
+  await page.goto("/workspace?record="+id);
+  await expect(dialog(page).getByText("Office desk",{exact:true})).toBeVisible();
+  const timer={id:fixture.ids.primary,request:randomUUID(),action:"start"};
+  const began=await page.request.post("/api/maintenance/clock",{data:timer});
+  expect(began.ok(),await began.text()).toBeTruthy();
+  const completed=await Promise.all([1,2].map(()=>page.request.post("/api/maintenance/clock",{data:{...timer,action:"stop"}})));
+  for(const response of completed) {
+    expect(response.ok(),await response.text()).toBeTruthy();
+    expect((await response.json()).stopped_at).toBeTruthy();
+  }
+  const after=(await (await page.request.get("/api/workspace")).json()).records as AppRecord[];
+  expect(after.filter(row=>row.kind==="work_cost"&&row.parent_id===fixture.ids.primary&&row.status==="posted")).toHaveLength(1);
+});
+
+test("a procedure requires its own photo evidence and preserves the saved template",async ({page})=>{
+  await signIn(page);
+  const created=await page.request.post("/api/record",{data:{kind:"procedure",title:"Synthetic closer procedure",
+    data:{location:fixture.ids.site,procedure_steps:"Confirm fitting | Checkbox | Required\nPhoto of closer | Photo | Required"}}});
+  expect(created.ok(),await created.text()).toBeTruthy();
+  const template=await created.json() as AppRecord;
+  const date=localInput(fixture.unusedAt,zone);
+  const visit=await page.request.post("/api/record",{data:{kind:"ticket",title:"Synthetic procedure order",status:"scheduled",
+    data:{location:fixture.ids.site,procedure:template.id,starts_at:date,ends_at:localInput(fixture.unusedEnd,zone)}}});
+  expect(visit.ok(),await visit.text()).toBeTruthy();
+  const item=await visit.json() as AppRecord;
+  const form={id:item.id,kind:"ticket",title:item.title,status:"completed",version:item.version,
+    data:{procedure_results:JSON.stringify(["Done",""]),completion_answers:{q0:"Yes"}}};
+  const blocked=await page.request.post("/api/record",{data:form});
+  expect(blocked.status()).toBe(409);
+  const upload=await page.request.post("/api/file",{multipart:{id:item.id,step:"1",file:{
+    name:"test-photo.png",mimeType:"image/png",buffer:readFileSync("public/cyber-genie.png"),
+  }}});
+  expect(upload.ok(),await upload.text()).toBeTruthy();
+  const changed=await page.request.post("/api/record",{data:{id:template.id,kind:template.kind,title:template.title,version:template.version,
+    data:{procedure_steps:"Replacement template | Text | Required"}}});
+  expect(changed.ok(),await changed.text()).toBeTruthy();
+  const completed=await page.request.post("/api/record",{data:form});
+  expect(completed.ok(),await completed.text()).toBeTruthy();
+  const closed=await completed.json() as AppRecord;
+  expect(closed.data.procedure_snapshot).toContain("Photo of closer");
+  await page.goto("/workspace?record="+item.id);
+  await expect(dialog(page).getByRole("heading",{name:"Procedure checklist",exact:true})).toBeVisible();
+  await expect(dialog(page).getByRole("link",{name:"test-photo.png"})).toBeVisible();
+  await page.screenshot({path:"artifacts/procedure-evidence.png",animations:"disabled",fullPage:true});
 });

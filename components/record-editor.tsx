@@ -2,6 +2,13 @@
 
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import Link from "next/link";
+import { ProcedureChecklist } from "./procedure-checklist";
+import { procedureSteps } from "@/lib/procedure";
+import { MaintenanceRulePreview } from "./maintenance-rule-preview";
+import { maintenanceLabels } from "@/lib/status-labels";
+import { MaintenanceClock } from "./maintenance-clock";
+import { PropertyQuestions } from "./property-questions";
+import { answersOf,savedPropertyForm } from "@/lib/property-forms";
 import type { AppRecord, Charge, Conversion, Entity, EventRow, FileRow, MessageRow, PaymentPurpose, PortalView, Profile, RecordDraft } from "@/lib/model";
 import { allowedStates, isOperator, labelFor, numberValue, stringValue } from "@/lib/model";
 import { allowedPayments } from "@/lib/payment-rules";
@@ -15,7 +22,7 @@ type Props = {
   onClose:()=>void;onSave:(row:AppRecord)=>Promise<void>;onConvert:(row:AppRecord,action:Conversion)=>void;
   onOpen:(row:AppRecord)=>void;reload:()=>Promise<unknown>;
 };
-type Details = {files:FileRow[];events:EventRow[];messages:MessageRow[];payments:Charge[];creditsUsed?:number;view?:PortalView};
+type Details = {feedback?:{rating:number|null}|null;files:FileRow[];events:EventRow[];messages:MessageRow[];payments:Charge[];creditsUsed?:number;view?:PortalView};
 type Checkout = {payment:string;amount:number;mode:"demo" | "stripe";url:string|null};
 
 function beginning(entity:Entity,record?:AppRecord,initial?:RecordDraft) {
@@ -33,6 +40,7 @@ export function RecordEditor({entity,record,initial,records,people,profile,zone,
   const [loading,setLoading] = useState(false);
   const [busy,setBusy] = useState(false);
   const [error,setError] = useState("");
+  const [answers,setAnswers]=useState(()=>answersOf(record?.data.completion_answers));
   const [notice,setNotice] = useState("");
   const [share,setShare] = useState("");
   const [checkout,setCheckout] = useState<Checkout|null>(null);
@@ -68,12 +76,14 @@ export function RecordEditor({entity,record,initial,records,people,profile,zone,
   async function updateDetails() {
     if (id) setDetail(await requestJson<Details>("record?id="+id));
   }
+  const completion=savedPropertyForm(record?.data.completion_schema);
+  const requester=savedPropertyForm(record?.data.request_schema);
   async function save(event:FormEvent) {
     event.preventDefault();
     const allowed = operator ? data : Object.fromEntries(Object.entries(data)
-      .filter(([key])=>["starts_at","ends_at","resolution"].includes(key)));
+      .filter(([key])=>["starts_at","ends_at","resolution","procedure_results"].includes(key)));
     const item = await run(() => requestJson<AppRecord>("record",{id,kind:entity.key,title,status,version:record?.version,
-      data:allowed}));
+      data:{...allowed,...(completion.length?{completion_answers:answers}:{})}}));
     if (!item) return;
     setStatus(item.status);setTitle(item.title);setData(beginning(entity,item));setNotice("Saved.");
     await onSave(item);
@@ -134,17 +144,18 @@ export function RecordEditor({entity,record,initial,records,people,profile,zone,
   }
   const priced = records.filter((row)=>row.kind==="price_item"&&row.status==="active");
   const subscribed = detail?.payments.some((item)=>item.period && item.provider_subscription && item.status==="paid");
+  const labels=maintenanceLabels(records,entity.key,stringValue(data.location)||record?.location_id||null);
   const choices = record && profile.role !== "vendor" ? allowedStates(entity,record.status)
     : record && profile.role === "vendor" ? allowedStates(entity,record.status).filter((item)=>[record.status,"scheduled","in_progress","completed"].includes(item))
     : entity.states;
   const related = id ? records.filter((row)=>row.parent_id===id || row.data.asset===id || row.data.plan===id ||
-    row.data.preventive===id || record?.kind==="customer"&&row.customer_id===id).slice(0,25) : [];
+    row.data.preventive===id || row.data.unit===id || record?.kind==="customer"&&row.customer_id===id).slice(0,25) : [];
   const tabs = ["details",...(id ? ["activity"] : []),...(id && operator && entity.section==="operations" ? ["customer"] : [])];
 
   return <dialog className="record-dialog" ref={dialog} aria-labelledby="record-heading" onCancel={(event)=>{event.preventDefault();onClose();}}>
     <div className="drawer-header">
       <div><p className="eyebrow">{entity.label}</p><h2 id="record-heading">{record?.title ?? "New "+entity.label.toLowerCase()}</h2></div>
-      {record ? <Status value={record.status}/>:null}
+      {record ? <Status value={record.status} label={labels.get(record.status)?.label} style={labels.get(record.status)?.color}/>:null}
       <button className="button icon subtle" type="button" aria-label="Close record" onClick={onClose}><Glyph name="close"/></button>
     </div>
     <div className="drawer-tabs tab-list">
@@ -161,12 +172,14 @@ export function RecordEditor({entity,record,initial,records,people,profile,zone,
             : displayDate(stringValue(record.data.resolution_due_at),timeZone)}
         </p> : null}
         {editable ? <form id="record-form" onSubmit={save}>
+          {record?.kind==="routing_rule" && operator?<MaintenanceRulePreview rule={record} records={records} zone={zone}/>:null}
           <div className="form-grid">
             <label className="field"><span>Name</span><input required value={title} maxLength={180} readOnly={!operator}
               onChange={(event)=>setTitle(event.target.value)}/></label>
             <label className="field"><span>Status</span><select aria-label="Status" value={status} onChange={(event)=>setStatus(event.target.value)}>
-              {choices.map((item)=><option value={item} key={item}>{labelFor(item)}</option>)}</select></label>
-            {entity.fields.filter((field)=>operator || ["starts_at","ends_at","resolution"].includes(field.key)).map((field)=><FieldInput key={field.key}
+              {[...choices].sort((a,b)=>(labels.get(a)?.order??100)-(labels.get(b)?.order??100))
+                .map(item=><option value={item} key={item}>{labels.get(item)?.label||labelFor(item)}</option>)}</select></label>
+            {entity.fields.filter((field)=>!["procedure_results","procedure_owners"].includes(field.key) && (operator || ["starts_at","ends_at","resolution"].includes(field.key))).map((field)=><FieldInput key={field.key}
               field={field} timezone={timeZone} value={data[field.key]} records={records} people={people}
               change={(value)=>setData((before)=>({...before,[field.key]:value}))}/>)}
             {operator && priced.length && entity.fields.some((field)=>field.key==="line_items") ? <div className="field wide">
@@ -180,6 +193,17 @@ export function RecordEditor({entity,record,initial,records,people,profile,zone,
                       {description:item.title,quantity:1,price:centsInput(item.amount_cents)}]}));setPriceItem("");}}>
                   Add from price book</button></div></div>:null}
           </div>
+          {record?.kind==="ticket" && record.data.procedure_snapshot?<ProcedureChecklist
+            steps={procedureSteps(record.data.procedure_snapshot)} value={data.procedure_results} owners={data.procedure_owners}
+            ownerOptions={people.filter(person=>person.id===record.assignee_id ||
+              Array.isArray(record.data.helper_ids)&&record.data.helper_ids.some(id=>id===person.id))}
+            person={profile} record={record.id} revision={stringValue(record.data.procedure_revision)} files={detail?.files??[]}
+            onResults={value=>setData(old=>({...old,procedure_results:value}))}
+            onOwners={value=>setData(old=>({...old,procedure_owners:value}))} onUploaded={updateDetails}/>:null}
+          {completion.length?<section className="panel-gap"><h3>Property completion checklist</h3>
+            <PropertyQuestions questions={completion} answers={answers} requireAll={["completed","closed"].includes(status)}
+              update={(key,value)=>setAnswers(old=>({...old,[key]:value}))}/>
+          </section>:null}
           {entity.fields.some((field)=>field.type==="datetime") ? <p className="muted">Times in {timeZone.replaceAll("_"," ")}.</p>:null}
         </form>: null}
         {!operator && record ? <dl className="read-grid">
@@ -189,6 +213,12 @@ export function RecordEditor({entity,record,initial,records,people,profile,zone,
         {record?.kind==="pass" && detail?.creditsUsed!==undefined ?
           <p className="notice">{detail.creditsUsed} class credits used{record.data.unlimited ? " · Unlimited pass" :
             " · "+Math.max(0,numberValue(record.data.credits)-detail.creditsUsed)+" remaining"}.</p>:null}
+        {requester.length?<section className="pad-divider panel-gap"><h3>Answers from requester</h3>
+          <dl className="read-grid">{requester.map(field=><div key={field.key}>
+            <dt>{field.label}</dt><dd>{answersOf(record?.data.request_answers)[field.key]||"—"}</dd></div>)}</dl>
+        </section>:null}
+        {record?.kind==="ticket" && (operator||profile.role==="vendor")?
+          <MaintenanceClock record={record} records={records} zone={timeZone} showCosts={operator} reload={reload}/>:null}
         {record && entity.document && operator ? <Link className="button subtle" href={"/workspace/print?id="+id} target="_blank">
           <Glyph name="document" size={16}/> Open {entity.document.toLowerCase()}</Link>:null}
         {record && operator && entity.conversion?.some((item)=>item.when.includes(record.status)) ?
@@ -201,6 +231,7 @@ export function RecordEditor({entity,record,initial,records,people,profile,zone,
         </div></section>:null}
       </>:null}
       {tab==="activity" && id ? <>
+        {operator&&detail?.feedback?.rating?<p className="notice">Tenant service feedback · {detail.feedback.rating} of 5</p>:null}
         <section>
           <div className="section-heading"><div><h3>Activity</h3><p>Recent updates to this item.</p></div></div>
           {detail?.events.length ? <ol className="timeline">{detail.events.map((event)=><li key={event.id}>
