@@ -428,3 +428,88 @@ test("a procedure requires its own photo evidence and preserves the saved templa
   await expect(dialog(page).getByRole("link",{name:"test-photo.png"})).toBeVisible();
   await page.screenshot({path:"artifacts/procedure-evidence.png",animations:"disabled",fullPage:true});
 });
+
+test("report totals include older backlog and only posted costs with drill-down",async ({page})=>{
+  const {admin,must}=await import("../../lib/database");
+  const db=admin();
+  const put=async (row:Record<string,unknown>)=>{
+    const saved=must(await db.from("app_records").insert(row).select("id").single());
+    if(!saved)throw new Error("Synthetic record was not saved.");
+    return saved.id as string;
+  };
+  const now=new Date(),stamp=now.toISOString();
+  const today=new Intl.DateTimeFormat("sv-SE",{timeZone:zone,dateStyle:"short"}).format(now);
+  const earlier=new Date(now.getTime()-30*86400000).toISOString();
+  const property=await put({kind:"location",title:"Bayview Properties",status:"active",data:{timezone:zone}});
+  const request={kind:"request",location_id:property,customer_id:fixture.ids.member,created_at:earlier};
+  const priority="Urgent";
+  const backlog=await put({...request,title:"Older unresolved lobby access",status:"accepted",data:{priority}});
+  const earlyDue=new Date(now.getTime()-3*86400000).toISOString().slice(0,10);
+  await put({...request,title:"Resolved on time",status:"resolved",data:{priority,completed_at:stamp,due_on:today,timezone:zone}});
+  await put({...request,title:"Resolved after target",status:"resolved",data:{priority,completed_at:stamp,due_on:earlyDue,timezone:zone}});
+  await put({...request,title:"Resolved without a timestamp target",status:"resolved",data:{priority,completed_at:stamp}});
+  const order=await put({kind:"ticket",title:"Reopened mechanical repair",status:"in_progress",location_id:property,
+    created_at:earlier,updated_at:earlier,data:{priority}});
+  must(await db.from("app_events").insert({type:"status_changed",record_id:order,detail:{from:"completed",to:"in_progress"}}));
+  const cost={kind:"work_cost",location_id:property,parent_id:order};
+  await put({...cost,title:"Posted mechanical labor",status:"posted",amount_cents:7500,
+    starts_at:stamp,ends_at:new Date(now.getTime()+50*60000).toISOString(),data:{cost_type:"Labor"}});
+  await put({...cost,title:"Draft vendor quote",status:"draft",amount_cents:9200,data:{cost_type:"Vendor"}});
+  await put({...cost,title:"Voided receipt",status:"void",amount_cents:5100,data:{cost_type:"Materials"}});
+  await signIn(page);
+  const response=await page.request.get("/api/business-report?"+new URLSearchParams({from:today,through:today,location:property,detail:priority}));
+  expect(response.ok(),await response.text()).toBeTruthy();
+  const report=await response.json();
+  const totals=Object.fromEntries(report.metrics.map(({key,value}:{key:string;value:number})=>[key,value]));
+  expect(totals).toMatchObject({backlog:1,opened:0,met:1,missed:1,unknown:1,reopened:1,labor:50,cost:7500});
+  expect(report.rows).toEqual(expect.arrayContaining([expect.objectContaining({id:backlog,values:{backlog:1}})]));
+  expect(report.trend).toEqual([{date:today,opened:0,completed:0,labor:50,cost:7500}]);
+  await page.getByRole("button",{name:"Reports",exact:true}).click();
+  await page.getByLabel("Location").selectOption(property);
+  await page.getByLabel("Priority").selectOption(priority);
+  await page.getByRole("button",{name:"Run report",exact:true}).click();
+  await page.getByRole("button",{name:"Posted costs",exact:true}).click();
+  await expect(page.getByRole("button",{name:/Posted mechanical labor/})).toBeVisible();
+  await expect(page.getByText("Draft vendor quote",{exact:true})).toHaveCount(0);
+  await page.getByText("Daily completion and cost trends",{exact:true}).click();
+  await page.screenshot({path:"artifacts/operations-report.png",animations:"disabled",fullPage:true});
+  await page.getByRole("button",{name:/Posted mechanical labor/}).click();
+  await expect(dialog(page).getByRole("heading",{name:"Posted mechanical labor",exact:true})).toBeVisible();
+});
+
+testWithGuest("suite account combines prior tenancies and posted charges within property scope",async ({page,guest})=>{
+  const {admin,must}=await import("../../lib/database");
+  const db=admin();
+  const put=async (row:Record<string,unknown>)=>{
+    const saved=must(await db.from("app_records").insert(row).select("id").single());
+    if(!saved)throw new Error("Synthetic record was not saved.");
+    return saved.id as string;
+  };
+  const site=fixture.ids.site,unit=fixture.ids.offer;
+  const prior=await put({kind:"customer",title:"Morgan Design Office",status:"active",
+    data:{emergency_contact:"Taylor Nguyen",emergency_phone:"+14155550123",insurance_ends:"2027-05-30",billing_reference:"AR-42"}});
+  const lease=await put({kind:"occupancy",title:"Morgan Design tenancy",status:"ended",customer_id:prior,parent_id:unit,location_id:site,
+    data:{move_in:"2024-03-01",move_out:"2025-09-30",lease_reference:"L-204A",invoice_reference:"EXT-1104",
+      account_balance:12500,balance_date:"2025-09-30"}});
+  const order=await put({kind:"ticket",title:"Prior tenant door repair",status:"closed",customer_id:prior,location_id:site,
+    data:{unit,billable:true,approved_amount_cents:9500}});
+  await put({kind:"work_cost",title:"Door repair materials",status:"posted",location_id:site,parent_id:order,amount_cents:8500});
+  await put({kind:"work_cost",title:"Voided repair cost",status:"void",location_id:site,parent_id:order,amount_cents:9600});
+  await signIn(page,"staff@example.test");
+  const account=await page.request.get("/api/maintenance/account?id="+unit);
+  expect(account.ok(),await account.text()).toBeTruthy();
+  expect(await account.json()).toMatchObject({
+    tenants:expect.arrayContaining([expect.objectContaining({name:"Morgan Design Office",emergency:"Taylor Nguyen"})]),
+    occupancy:[expect.objectContaining({id:lease,invoice:"EXT-1104",balance:12500})],
+    work:expect.arrayContaining([expect.objectContaining({id:order,billback:8500})]),
+  });
+  expect((await page.request.get("/api/maintenance/account?id="+fixture.ids.otherUnit)).status()).toBe(404);
+  await page.goto("/workspace?record="+unit);
+  await dialog(page).getByRole("button",{name:"View account history",exact:true}).click();
+  await expect(dialog(page).getByText("Prior tenant door repair",{exact:true})).toBeVisible();
+  await expect(dialog(page).getByText(/Posted bill-back \$85/)).toBeVisible();
+  await dialog(page).getByRole("heading",{name:"Account history",exact:true}).scrollIntoViewIfNeeded();
+  await page.screenshot({path:"artifacts/tenant-account-history.png",animations:"disabled",fullPage:true});
+  await signIn(guest,fixture.vendorEmail);
+  expect((await guest.request.get("/api/maintenance/account?id="+unit)).status()).toBe(403);
+});

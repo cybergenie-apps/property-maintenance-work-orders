@@ -762,3 +762,61 @@ revoke all on function public.app_maintenance_run_escalations() from public,anon
 grant execute on function public.app_maintenance_run_escalations() to service_role;
 
 create index app_maintenance_events_status on public.app_events(record_id,created_at) where type='status_changed';
+
+create function public.app_stamp_maintenance_cost()
+returns trigger language plpgsql set search_path=public,pg_catalog as $$
+begin
+  if new.kind='work_cost' and new.status='posted' then
+    if tg_op='INSERT' or old.status<>'posted' then
+      new.data:=new.data||jsonb_build_object('posted_at',clock_timestamp());
+    else
+      new.data:=new.data||jsonb_build_object('posted_at',coalesce((old.data->>'posted_at')::timestamptz,old.created_at));
+    end if;
+  end if;
+  return new;
+end;
+$$;
+create trigger app_stamp_maintenance_cost before insert or update on public.app_records
+  for each row execute function public.app_stamp_maintenance_cost();
+
+create function public.app_maintenance_report_rows(p_property uuid,p_from timestamptz,p_through timestamptz)
+returns table(item jsonb,priority text,reopened_at timestamptz)
+language sql stable set search_path=public,pg_catalog as $$
+  select to_jsonb(record),coalesce(parent.data->>'priority',record.data->>'priority','Routine'),reopening.stamp
+  from public.app_records record
+  left join public.app_records parent on record.kind='work_cost' and parent.id=record.parent_id and parent.location_id=record.location_id
+  left join lateral (
+    select min(event.created_at) as stamp
+    from public.app_events event
+    where record.kind='ticket' and event.record_id=record.id and event.type='status_changed'
+      and event.detail->>'from'='completed' and event.detail->>'to'='in_progress'
+      and event.created_at>=p_from and event.created_at<p_through
+  ) reopening on true
+  where (p_property is null or record.location_id=p_property)
+    and (
+      (record.kind='request' and (record.status not in ('resolved','declined','cancelled')
+        or record.created_at>=p_from and record.created_at<p_through
+        or (record.data->>'completed_at')::timestamptz>=p_from and (record.data->>'completed_at')::timestamptz<p_through))
+      or (record.kind='ticket' and (
+        (record.data->>'completed_at')::timestamptz>=p_from and (record.data->>'completed_at')::timestamptz<p_through
+        or record.data ? 'preventive' and coalesce(record.starts_at,record.created_at)>=p_from and coalesce(record.starts_at,record.created_at)<p_through
+        or reopening.stamp is not null))
+      or (record.kind='work_cost' and record.status='posted' and (
+        coalesce((record.data->>'posted_at')::timestamptz,record.created_at)>=p_from and coalesce((record.data->>'posted_at')::timestamptz,record.created_at)<p_through
+        or record.data->>'cost_type'='Labor' and record.starts_at>=p_from and record.starts_at<p_through))
+    )
+  order by record.id
+$$;
+revoke all on function public.app_maintenance_report_rows(uuid,timestamptz,timestamptz) from public,anon,authenticated;
+grant execute on function public.app_maintenance_report_rows(uuid,timestamptz,timestamptz) to service_role;
+
+create function public.app_maintenance_billback_totals(p_orders uuid[])
+returns table(order_id uuid,total bigint)
+language sql stable set search_path=public,pg_catalog as $$
+  select cost.parent_id,sum(cost.amount_cents)
+  from public.app_records cost
+  where cost.kind='work_cost' and cost.status='posted' and cost.parent_id=any(p_orders)
+  group by cost.parent_id
+$$;
+revoke all on function public.app_maintenance_billback_totals(uuid[]) from public,anon,authenticated;
+grant execute on function public.app_maintenance_billback_totals(uuid[]) to service_role;

@@ -212,7 +212,10 @@ export async function prepareRecord(
     numberValue(data.estimate) > 0 && numberValue(data.approved_amount_cents) < numberValue(data.estimate)) {
     throw new AppError("Approve the estimate before scheduling or completing this work.",409,"APPROVAL");
   }
-  if (previous?.status !== status && ["closed","completed","complete"].includes(status)) data.completed_at = new Date().toISOString();
+  if (previous?.status !== status && ["closed","completed","complete"].includes(status)) {
+    data.completed_at = status==="closed" && previous?.status==="completed" && previous.data.completed_at
+      ? previous.data.completed_at : new Date().toISOString();
+  }
 
   if (entity.key==="ticket" && parent && !["accepted","resolved"].includes(parent.status)) {
     throw new AppError("Accept the maintenance request before creating its work orders.",409,"APPROVAL");

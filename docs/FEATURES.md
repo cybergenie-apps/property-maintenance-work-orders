@@ -119,4 +119,12 @@ Use **Reports** to compare work orders completed during a date range, resolution
 
 ### Operations report
 
-![The workspace shows dated metrics and the records included in the CSV export.](screenshots/operations-report.png)
+Select a property, priority, and date range. The current backlog includes older requests that are still open. Posted costs follow the posting date, and labor follows the work start. Select a metric to open or export the records that produced that total. Daily trends show opened requests, completed orders, labor, and posted costs.
+
+![The workspace shows maintenance metrics, daily trends, and records behind the posted-cost total.](screenshots/operations-report.png)
+
+### Review a suite or tenant account
+
+Open a **Tenant** or **Suite** and choose **View account history**. Staff can review prior occupants, lease dates, emergency contacts, insurance expiry, reported balances with their source references, and the work behind posted bill-backs. Open a linked tenancy or order for details. Property-scoped staff see history associated with their property. This view is available to staff accounts.
+
+![A suite account shows past occupancy, emergency contact, an external invoice reference, and posted repair charges.](screenshots/tenant-account-history.png)
