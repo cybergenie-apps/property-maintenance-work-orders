@@ -1,3 +1,4 @@
+import { maintenanceRecord,tenantAccount } from "@/lib/tenant-account";
 import { billbackCsv } from "@/lib/maintenance-billback";
 import { previewMaintenanceRule } from "@/lib/maintenance-rules";
 import { tenantPreferences } from "@/lib/maintenance-notices";
@@ -38,6 +39,8 @@ async function handleGet(request:Request, path:string[]) {
       return appResponse({profile,records,team,zone:defaultZone,mode:integrationsMode()});
     }
     case "business-report": return appResponse(await businessReport(await actor(),url.searchParams));
+    case "maintenance/account": return appResponse(await tenantAccount(await actor(),parse(uuid,url.searchParams.get("id"))));
+    case "maintenance/record-link": return appResponse(await maintenanceRecord(await actor(),parse(uuid,url.searchParams.get("id"))));
     case "maintenance/bill-back": return billbackCsv(await actor(),parse(uuid,url.searchParams.get("id")));
     case "maintenance/rule": return appResponse(await previewMaintenanceRule(await actor(),parse(uuid,url.searchParams.get("id"))));
     case "maintenance/clock": return appResponse(await readWorkTimer(await actor(),parse(uuid,url.searchParams.get("id"))));

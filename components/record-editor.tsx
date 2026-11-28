@@ -6,6 +6,7 @@ import { ProcedureChecklist } from "./procedure-checklist";
 import { procedureSteps } from "@/lib/procedure";
 import { MaintenanceRulePreview } from "./maintenance-rule-preview";
 import { maintenanceLabels } from "@/lib/status-labels";
+import { TenantAccount } from "./tenant-account";
 import { MaintenanceClock } from "./maintenance-clock";
 import { PropertyQuestions } from "./property-questions";
 import { answersOf,savedPropertyForm } from "@/lib/property-forms";
@@ -217,6 +218,8 @@ export function RecordEditor({entity,record,initial,records,people,profile,zone,
           <dl className="read-grid">{requester.map(field=><div key={field.key}>
             <dt>{field.label}</dt><dd>{answersOf(record?.data.request_answers)[field.key]||"—"}</dd></div>)}</dl>
         </section>:null}
+        {operator && record && ["customer","unit"].includes(record.kind)
+          ? <TenantAccount record={record} zone={timeZone} onOpen={onOpen}/> : null}
         {record?.kind==="ticket" && (operator||profile.role==="vendor")?
           <MaintenanceClock record={record} records={records} zone={timeZone} showCosts={operator} reload={reload}/>:null}
         {record && entity.document && operator ? <Link className="button subtle" href={"/workspace/print?id="+id} target="_blank">
