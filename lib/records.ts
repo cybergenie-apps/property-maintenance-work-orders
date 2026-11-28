@@ -1,5 +1,6 @@
 import { procedureEntries,procedureSteps,validateProcedureEntry } from "./procedure";
 import { propertyForm,savedPropertyForm,validatePropertyAnswers } from "./property-forms";
+import { maintenanceWorkTypes } from "./work-types";
 import { randomUUID } from "node:crypto";
 import { definition as appDefinition } from "./definition";
 import { admin, first, must, type AdminClient } from "./database";
@@ -153,6 +154,8 @@ export async function prepareRecord(
   }
   const zone = await timezoneFor(db,entity,input,previous);
   const data = normalizeDraft(entity,input,zone,previous);
+  if(profile&&entity.key==="location"&&(data.require_closeout_signoff===true)!==(previous?.data.require_closeout_signoff===true))
+    assertManager(profile);
   if (entity.key === "coupon" && data.code) data.code = stringValue(data.code).trim().toUpperCase();
   const references = await referenceRecords(db,entity,data);
   const previousRefIds = new Set(Object.values(previous?.data ?? {}).flatMap((value) =>
@@ -177,6 +180,15 @@ export async function prepareRecord(
   if (location && entity.fields.some((field) => field.key === "location")) {
     data.location = location;
     if (zone === defaultZone && occurrence?.data.timezone) data.timezone = occurrence.data.timezone;
+  }
+  if(["request","ticket"].includes(entity.key)&&data.work_type) {
+    const inherited=parent?.kind==="request"&&parent.location_id===location&&parent.data.work_type===data.work_type;
+    const preserved=!!previous&&previous.location_id===location&&previous.data.work_type===data.work_type;
+    if(!inherited&&!preserved) {
+      const property=location?(references.get(location)??await recordById(db,location)):null;
+      if(!maintenanceWorkTypes(property?.data.work_types).includes(stringValue(data.work_type)))
+        throw new AppError("Choose a work type configured for this property.");
+    }
   }
   if (customer && entity.fields.some((field) => field.key === "customer")) data.customer = customer;
 
@@ -225,6 +237,9 @@ export async function prepareRecord(
   if(entity.key==="location") {
     propertyForm(data.request_questions);
     propertyForm(data.completion_questions);
+    const configured=maintenanceWorkTypes(data.work_types).join("\n");
+    if(profile&&configured!==stringValue(previous?.data.work_types))assertManager(profile);
+    data.work_types=configured;
   }
   if(entity.key==="ticket" && location) {
     const property=previous?.data.completion_schema?null:await recordById(db,location);

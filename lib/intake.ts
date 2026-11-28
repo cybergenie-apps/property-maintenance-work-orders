@@ -1,4 +1,5 @@
 import { contactPreference } from "./maintenance-notices";
+import { maintenanceWorkTypes } from "./work-types";
 import { propertyForm,validatePropertyAnswers } from "./property-forms";
 import { createHash, createHmac, randomBytes, randomUUID } from "node:crypto";
 import type { Intake, AppRecord, FieldValue, Profile, PublicOffer, PortalView, RecordData } from "./model";
@@ -41,11 +42,12 @@ export async function publicCatalog() {
     const locations=mode.catalog==="unit" && locationIds.length
       ? must(await db.from("app_records").select("id,data").eq("kind","location").in("id",locationIds))??[]:[];
     const questionMap=new Map(locations.map(row=>[row.id,JSON.stringify(propertyForm(row.data.request_questions))]));
+    const typesByProperty=new Map(locations.map(row=>[row.id,maintenanceWorkTypes(row.data.work_types)]));
     catalog[mode.key] = rows.map((row) => ({
       id:row.id,title:row.title,starts_at:row.starts_at,ends_at:row.ends_at,description:stringValue(row.data.description) || null,
       amount_cents:row.amount_cents,detail:{...Object.fromEntries(
         [...mode.catalogFields ?? [],"activity","timezone"].filter((key) => row.data[key] !== undefined).map((key) => [key,row.data[key]]),
-      ),request_schema:questionMap.get(row.location_id)||null},
+      ),request_schema:questionMap.get(row.location_id)||null,work_types:typesByProperty.get(row.location_id)??[]},
     }));
   }
   const options: {id:string; kind:string; activity:string; title:string; amount:number}[] = [];

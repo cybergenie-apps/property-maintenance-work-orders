@@ -43,6 +43,7 @@ export function PublicRequest({initialMode,pass,defaultZone}:{initialMode?:strin
   const entity = app.entities.find((item) => item.key === mode.kind)!;
   const offers = catalog?.catalog[mode.key] ?? [];
   const selected = offers.find((item) => item.id === offer);
+  const workTypes=Array.isArray(selected?.detail.work_types)?selected.detail.work_types.filter((item):item is string=>typeof item==="string"):[];
   const timezone = stringValue(selected?.detail.timezone) || defaultZone;
   const questions=savedPropertyForm(selected?.detail.request_schema);
   const fields = entity.fields.filter((field) => mode.fields.includes(field.key));
@@ -111,7 +112,8 @@ export function PublicRequest({initialMode,pass,defaultZone}:{initialMode?:strin
       </div>
       {fields.length ? <div className="subhead"><h2>Request details</h2></div> : null}
       <div className="form-grid">
-        {fields.map((field) => <FieldInput key={field.key} field={field} timezone={timezone}
+        {fields.filter(field=>field.key!=="work_type"||workTypes.length>0).map((field) => <FieldInput key={field.key}
+          field={field.key==="work_type"?{...field,type:"select",choices:workTypes}:field} timezone={timezone}
           choices={field.key === "tier"||field.key === "addons" ? optionChoices(field.target ?? "") : undefined}
           value={data[field.key] ?? defaultValue(field)} change={(value) => setData((previous) => ({...previous,[field.key]:value}))}/>)}
         {mode.waitlist ? <label className="toggle-line wide"><input type="checkbox" checked={waitlist}

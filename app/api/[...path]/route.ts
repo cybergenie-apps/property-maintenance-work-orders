@@ -4,6 +4,7 @@ import { previewMaintenanceRule } from "@/lib/maintenance-rules";
 import { tenantPreferences } from "@/lib/maintenance-notices";
 import { readWorkTimer,workTimer } from "@/lib/maintenance-clock";
 import { businessReport } from "@/lib/business-report";
+import { signWorkCloseout } from "@/lib/work-closeout";
 import { timingSafeEqual } from "node:crypto";
 import { z } from "zod";
 import { admin, appOrigin, integrationsMode, must } from "@/lib/database";
@@ -167,6 +168,10 @@ async function handlePost(request:Request, path:string[]) {
   const profile = await actor();
   switch (action) {
     case "maintenance/clock": return appResponse(await workTimer(profile,input));
+    case "maintenance/closeout": {
+      const body=parse(z.object({id:uuid,version:z.number().int().positive(),acknowledged:z.literal(true)}),input);
+      return appResponse(await signWorkCloseout(profile,body.id,body.version));
+    }
     case "record": {
       const body = parse(draftSchema,input);
       const previous = body.id ? await recordById(admin(),body.id) : undefined;

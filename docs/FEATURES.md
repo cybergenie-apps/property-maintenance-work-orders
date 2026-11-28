@@ -128,3 +128,21 @@ Select a property, priority, and date range. The current backlog includes older 
 Open a **Tenant** or **Suite** and choose **View account history**. Staff can review prior occupants, lease dates, emergency contacts, insurance expiry, reported balances with their source references, and the work behind posted bill-backs. Open a linked tenancy or order for details. Property-scoped staff see history associated with their property. This view is available to staff accounts.
 
 ![A suite account shows past occupancy, emergency contact, an external invoice reference, and posted repair charges.](screenshots/tenant-account-history.png)
+
+### Start work from an asset
+
+Search **Assets** using the asset's name, serial number, or asset tag. Open the equipment and select **Start work order for this asset**. The work order starts with that property, area, and asset selected. Staff can review and complete the draft before saving.
+
+![The new work order already shows the selected equipment and its property.](screenshots/asset-work-order.png)
+
+### Sign off completed work
+
+An owner or manager can enable **Require staff sign-off before closing work** on a property. Once the work is complete, staff with access to the property review the saved evidence, confirm the acknowledgment, and select **Sign off and close**. The activity log records the reviewer, the reviewed work order revision, the resolution, and the associated attachment references.
+
+![A closed work order shows who signed off and which revision was reviewed.](screenshots/work-order-signoff.png)
+
+### Set property-specific work types
+
+An owner or manager can list up to 20 **Property work types** on a property, one per line. A tenant requesting work at a published suite can choose among that property's types. The work order inherits the request's classification. Use the list search to find requests or orders by type. If a type is retired, existing requests and their linked work retain it.
+
+![After a tenant selects a suite, its work types appear on the request form.](screenshots/property-work-types.png)
