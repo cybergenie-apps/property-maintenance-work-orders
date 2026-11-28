@@ -123,7 +123,7 @@ function parseLineItems(input: unknown): LineItem[] {
 
 function inputForField(field: Field, value: unknown, zone: string) {
   if (field.type === "toggle") return value === true || value === "true";
-  if (field.type === "references") return [...new Set(parse(z.array(uuid).max(30), value ?? []))];
+  if ((field.type === "references"||field.type==="people")) return [...new Set(parse(z.array(uuid).max(30), value ?? []))];
   if (field.type === "lines") return parseLineItems(value ?? []);
   if (field.type === "money") return moneyCents(value,field.label);
   if (value === "" || value === null || value === undefined) {

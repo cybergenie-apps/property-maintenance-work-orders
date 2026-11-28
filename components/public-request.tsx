@@ -2,6 +2,8 @@
 
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import Link from "next/link";
+import { PropertyQuestions } from "./property-questions";
+import { savedPropertyForm } from "@/lib/property-forms";
 import { useRouter } from "next/navigation";
 import { definition } from "@/lib/definition";
 import type { AppDefinition, Intake, PublicOffer } from "@/lib/model";
@@ -25,6 +27,7 @@ export function PublicRequest({initialMode,pass,defaultZone}:{initialMode?:strin
   const [consent,setConsent] = useState(false);
   const [waitlist,setWaitlist] = useState(true);
   const [data,setData] = useState<Record<string,unknown>>({});
+  const [answers,setAnswers]=useState<Record<string,string>>({});
   const [file,setFile] = useState<File|null>(null);
   const [busy,setBusy] = useState(false);
   const [error,setError] = useState("");
@@ -41,6 +44,7 @@ export function PublicRequest({initialMode,pass,defaultZone}:{initialMode?:strin
   const offers = catalog?.catalog[mode.key] ?? [];
   const selected = offers.find((item) => item.id === offer);
   const timezone = stringValue(selected?.detail.timezone) || defaultZone;
+  const questions=savedPropertyForm(selected?.detail.request_schema);
   const fields = entity.fields.filter((field) => mode.fields.includes(field.key));
   const optionChoices = (kind:string) => (catalog?.options ?? []).filter((item) => item.kind === kind && item.activity === selected?.detail.activity)
     .map((item) => ({id:item.id,title:item.title+" · "+Money(item.amount)}));
@@ -53,7 +57,7 @@ export function PublicRequest({initialMode,pass,defaultZone}:{initialMode?:strin
     try {
       const result = await requestJson<{portal:string}>("intake",{
         requestId:requestId.current,mode:mode.key,offer:offer || undefined,name,email,phone,smsConsent:consent,
-        data:withDefaults,waitlist,passToken:mode.pass ? pass : undefined,
+        data:{...withDefaults,request_schema:selected?.detail.request_schema,request_answers:answers},waitlist,passToken:mode.pass ? pass : undefined,
       });
       if (file) {
         try { await sendFile(file,{token:result.portal.split("/").at(-1)}); }
@@ -89,7 +93,7 @@ export function PublicRequest({initialMode,pass,defaultZone}:{initialMode?:strin
         {catalog && !offers.length ? <p className="empty-inline">There are no public options available right now.</p> : null}
         {offers.map((item) => <label key={item.id} className={"offer"+(offer === item.id ? " chosen" : "")}>
           <input type="radio" name="offer" value={item.id} checked={offer === item.id} required
-            onChange={() => {setOffer(item.id);setData({});requestId.current=null;setError("");}}/>
+            onChange={() => {setOffer(item.id);setData({});setAnswers({});requestId.current=null;setError("");}}/>
           <span><strong>{item.title}</strong>
             {item.starts_at ? <small>{displayDate(item.starts_at,stringValue(item.detail.timezone))}</small> : null}
             {item.description ? <small>{item.description}</small> : null}</span>
@@ -112,10 +116,13 @@ export function PublicRequest({initialMode,pass,defaultZone}:{initialMode?:strin
           value={data[field.key] ?? defaultValue(field)} change={(value) => setData((previous) => ({...previous,[field.key]:value}))}/>)}
         {mode.waitlist ? <label className="toggle-line wide"><input type="checkbox" checked={waitlist}
           onChange={(event) => setWaitlist(event.target.checked)}/><span>Join the waitlist if this time is full</span></label> : null}
-        {mode.kind === "ticket" ? <label className="field wide"><span>Photo (optional)</span>
+        {mode.kind === "request" ? <label className="field wide"><span>Photo (optional)</span>
           <input type="file" aria-label="Photo (optional)" aria-describedby="ticket-photo-help" accept="image/png,image/jpeg,image/webp" onChange={(event) => setFile(event.target.files?.[0] ?? null)}/>
           <small id="ticket-photo-help">Use a photo smaller than 4 MB.</small></label> : null}
       </div>
+      {questions.length?<section className="panel-gap"><h2>Questions for this property</h2>
+        <PropertyQuestions questions={questions} answers={answers} requireAll update={(key,value)=>setAnswers(old=>({...old,[key]:value}))}/>
+      </section>:null}
       {fields.some((field) => field.type === "datetime") ? <p className="muted">Times shown in {timezone.replaceAll("_"," ")}.</p> : null}
       <div className="actions">
         <button className="button primary" type="submit" disabled={busy || !!savedLink || !!mode.catalog && !selected}>

@@ -81,6 +81,7 @@ create table public.app_files (
   record_id uuid not null references public.app_records(id) on delete cascade,
   path text not null unique,
   filename text not null,
+  procedure_step text,
   mime text not null,
   created_at timestamptz not null default now()
 );
@@ -127,6 +128,10 @@ create table public.app_messages (
   provider_id text,
   last_error text,
   dedup_key text unique,
+  assignment_version integer,
+  expected_visit uuid references public.app_records(id) on delete set null,
+  expected_visit_at timestamptz,
+  assignment_profile uuid references public.app_profiles(id),
   attempts integer not null default 0,
   created_at timestamptz not null default now()
 );
@@ -187,6 +192,15 @@ declare
   cap integer;
   pass_cycle integer;
 begin
+  if p_row->>'kind'='occupancy' and p_row->>'status'<>'archived' then
+    perform id from public.app_records where id=(p_row->>'parent_id')::uuid and kind='unit' for update;
+    if not found or exists (
+      select 1 from public.app_records active where active.kind='occupancy' and active.status<>'archived'
+      and active.id<>rid and active.parent_id=(p_row->>'parent_id')::uuid
+      and daterange((active.data->>'move_in')::date,(active.data->>'move_out')::date,'[)') &&
+          daterange((p_row->'data'->>'move_in')::date,(p_row->'data'->>'move_out')::date,'[)')
+    ) then raise exception 'SCHEDULE: This unit already has an occupancy for part of these dates.';end if;
+  end if;
   select * into previous from public.app_records where id = rid for update;
   if previous.id is not null then
     if previous.kind <> p_row->>'kind' or previous.version <> coalesce((p_row->>'version')::integer,0) then
@@ -483,3 +497,268 @@ grant execute on function public.app_save_record(uuid,jsonb,uuid[],integer,uuid,
   public.app_begin_payment(uuid,integer,text,integer,text,text),
   public.app_apply_payment(text,uuid,text,integer,text,text,text,text,bigint),
   public.app_claim_messages(integer) to service_role;
+
+create function public.app_set_ticket_deadline()
+returns trigger language plpgsql set search_path = public, pg_catalog as $$
+declare
+  target_hours integer;
+  deadline timestamptz;
+  policy_field text;
+  requested_at timestamptz;
+begin
+  if new.kind not in ('request','ticket') then return new; end if;
+  if tg_op = 'UPDATE' then
+    if old.data ? 'resolution_due_at' and
+      (new.location_id, new.data->>'priority', new.data->>'due_on', new.data->>'timezone')
+      is not distinct from (old.location_id, old.data->>'priority', old.data->>'due_on', old.data->>'timezone') then
+      new.data := new.data || jsonb_build_object('resolution_due_at', old.data->'resolution_due_at');
+      return new;
+    end if;
+  end if;
+
+  if new.data->>'due_on' is not null then
+    -- A manual target stays open through the end of that local calendar date.
+    deadline := ((new.data->>'due_on')::date + 1)::timestamp at time zone
+      coalesce(nullif(new.data->>'timezone', ''), 'UTC');
+  elsif new.location_id is not null then
+    policy_field := case new.data->>'priority'
+      when 'Emergency' then 'emergency_resolution_hours'
+      when 'Urgent' then 'urgent_resolution_hours'
+      else 'routine_resolution_hours'
+    end;
+    select case when jsonb_typeof(data->policy_field) = 'number' then (data->>policy_field)::integer end
+      into target_hours from public.app_records where id = new.location_id and kind = 'location';
+    if target_hours between 1 and 8760 then
+      select created_at into requested_at from public.app_records where id=new.parent_id and kind='request';
+      deadline := coalesce(requested_at,new.created_at) + make_interval(hours => target_hours);
+    end if;
+  end if;
+
+  new.data := new.data || jsonb_build_object('resolution_due_at', deadline);
+  return new;
+end
+$$;
+revoke all on function public.app_set_ticket_deadline() from public, anon, authenticated;
+create trigger app_ticket_deadline
+  before insert or update of data, location_id on public.app_records
+  for each row execute function public.app_set_ticket_deadline();
+
+create function public.app_track_maintenance_assignment()
+returns trigger language plpgsql set search_path = '' as $$
+begin
+  if new.kind <> 'ticket' then return new; end if;
+  if tg_op = 'INSERT' or old.assignee_id is distinct from new.assignee_id or old.data->'helper_ids' is distinct from new.data->'helper_ids' then
+    new.data := new.data || jsonb_build_object('assignment_version', greatest(new.version,1));
+  end if;
+  return new;
+end;
+$$;
+create trigger app_track_maintenance_assignment
+  before insert or update on public.app_records for each row execute function public.app_track_maintenance_assignment();
+
+create function public.app_notify_maintenance_assignment()
+returns trigger language plpgsql security definer set search_path = '' as $$
+declare
+  recipient record;
+  assignment_version integer;
+  prior jsonb := '[]';
+begin
+  if new.kind <> 'ticket' or new.status in ('completed','closed','cancelled') then return new; end if;
+  if tg_op='UPDATE' then
+    prior:=coalesce(old.data->'helper_ids','[]'::jsonb)||jsonb_build_array(old.assignee_id);
+  end if;
+  assignment_version:=(new.data->>'assignment_version')::integer;
+  for recipient in
+    select p.id,u.email from auth.users u join public.app_profiles p on p.id=u.id
+    where p.active and p.role<>'customer' and u.email is not null and
+      (p.id=new.assignee_id or coalesce(new.data->'helper_ids','[]'::jsonb) ? p.id::text) and not (prior ? p.id::text)
+  loop
+    insert into public.app_messages(record_id,channel,recipient,subject,body,dedup_key,assignment_version,assignment_profile)
+    values(new.id,'email',recipient.email,'Maintenance work order assigned',
+      'You have been assigned '||new.title||'. Sign in to view the work.',
+      'assignment:'||new.id::text||':'||assignment_version::text||':'||recipient.id::text,assignment_version,recipient.id)
+    on conflict(dedup_key) do nothing;
+    if found then
+      insert into public.app_events(record_id,type,detail)
+        values(new.id,'assignment_notice_queued',jsonb_build_object('assignee',recipient.id));
+    end if;
+  end loop;
+  return new;
+end;
+$$;
+revoke all on function public.app_notify_maintenance_assignment() from public, anon, authenticated;
+create trigger app_notify_maintenance_assignment
+  after insert or update on public.app_records for each row execute function public.app_notify_maintenance_assignment();
+
+create function public.app_sync_maintenance_request()
+returns trigger language plpgsql set search_path=public,pg_catalog as $$
+declare
+  request_row public.app_records;
+  active_work boolean;
+  completed_work boolean;
+  new_status text;
+begin
+  if new.kind<>'ticket' or new.parent_id is null then return new; end if;
+  if tg_op='UPDATE' and new.status=old.status then return new; end if;
+  select * into request_row from public.app_records where id=new.parent_id and kind='request' for update;
+  if request_row.id is null or request_row.status not in ('accepted','resolved') then return new; end if;
+  select exists(select 1 from public.app_records where parent_id=request_row.id and kind='ticket'
+      and status not in ('completed','closed','cancelled')),
+    exists(select 1 from public.app_records where parent_id=request_row.id and kind='ticket' and status in ('completed','closed'))
+    into active_work,completed_work;
+  new_status:=case when not active_work and completed_work then 'resolved' else 'accepted' end;
+  if new_status<>request_row.status then
+    update public.app_records set status=new_status,version=version+1,updated_at=now(),
+      data=case when new_status='resolved' then data||jsonb_build_object('completed_at',now()) else data-'completed_at' end
+      where id=request_row.id;
+    insert into public.app_events(record_id,type,detail)
+      values(request_row.id,'work_order_progress',jsonb_build_object('from',request_row.status,'to',new_status,'work_order',new.id));
+  end if;
+  return new;
+end;
+$$;
+create trigger app_track_request_progress
+  after insert or update of status on public.app_records for each row execute function public.app_sync_maintenance_request();
+
+create function public.app_vendor_work(p_actor uuid)
+returns setof public.app_records language sql stable set search_path=public,pg_catalog as $$
+  select r.* from public.app_records r
+  join public.app_profiles p on p.id=p_actor and p.active and p.role='vendor'
+  where (r.assignee_id=p_actor or r.kind='ticket' and r.data->'helper_ids' ? p_actor::text)
+    and (p.location_id is null or r.location_id=p.location_id)
+  order by r.created_at desc limit 1000
+$$;
+revoke all on function public.app_vendor_work(uuid) from public,anon,authenticated;
+grant execute on function public.app_vendor_work(uuid) to service_role;
+
+create table public.app_maintenance_timers (
+  id uuid primary key,
+  ticket_id uuid not null references public.app_records(id),
+  worker_id uuid not null references public.app_profiles(id),
+  started_at timestamptz not null default now(),
+  stopped_at timestamptz,
+  rate integer not null check(rate>=0),
+  cost_id uuid unique references public.app_records(id)
+);
+create unique index app_maintenance_timer_open on public.app_maintenance_timers(worker_id) where stopped_at is null;
+alter table public.app_maintenance_timers enable row level security;
+revoke all on public.app_maintenance_timers from anon,authenticated;
+grant select,insert,update on public.app_maintenance_timers to service_role;
+
+create function public.app_maintenance_clock(p_actor uuid,p_ticket uuid,p_key uuid,p_action text)
+returns jsonb language plpgsql set search_path=public,pg_catalog as $$
+declare item public.app_records; me public.app_profiles; timer public.app_maintenance_timers;
+  cost public.app_records; amount integer; finish timestamptz;
+begin
+  perform pg_advisory_xact_lock(hashtextextended(p_actor::text,58));
+  select * into me from public.app_profiles where id=p_actor and active;
+  select * into item from public.app_records where id=p_ticket and kind='ticket' for update;
+  if me.id is null or item.id is null or not coalesce((
+    me.role in ('owner','manager') or
+    (me.role='staff' and (me.location_id is null or me.location_id=item.location_id)) or
+    (me.role='vendor' and (me.location_id is null or me.location_id=item.location_id) and
+      (item.assignee_id=me.id or item.data->'helper_ids' ? me.id::text))
+  ),false) then raise exception 'SCHEDULE: The timer is not available.';end if;
+  select * into timer from public.app_maintenance_timers where id=p_key and ticket_id=p_ticket and worker_id=p_actor for update;
+  if p_action='start' then
+    if timer.id is not null then return to_jsonb(timer); end if;
+    if item.status in ('cancelled','completed','closed') then raise exception 'SCHEDULE: This work order is closed.';end if;
+    if exists(select 1 from public.app_maintenance_timers where worker_id=p_actor and stopped_at is null) then
+      raise exception 'SCHEDULE: Stop your current timer before starting another.';
+    end if;
+    insert into public.app_maintenance_timers(id,ticket_id,worker_id,rate)
+      values(p_key,p_ticket,p_actor,coalesce((select (data->>'labor_rate')::integer from public.app_records where id=item.location_id),0))
+      returning * into timer;
+    insert into public.app_events(record_id,actor_id,type,detail) values(item.id,p_actor,'labor_started',jsonb_build_object('timer',timer.id));
+  elsif p_action='stop' then
+    if timer.id is null then raise exception 'SCHEDULE: Start a timer before stopping it.';end if;
+    if timer.stopped_at is not null then return to_jsonb(timer); end if;
+    finish:=greatest(clock_timestamp(),timer.started_at+interval '1 second');
+    amount:=round(extract(epoch from (finish-timer.started_at))*timer.rate/3600)::integer;
+    cost:=public.app_save_record(p_actor,jsonb_build_object(
+      'id',gen_random_uuid(),'kind','work_cost','title',left(item.title||' · Labor',180),'status','posted',
+      'location_id',item.location_id,'parent_id',item.id,'assignee_id',p_actor,'starts_at',timer.started_at,'ends_at',finish,
+      'amount_cents',amount,'data',jsonb_build_object('ticket',item.id,'location',item.location_id,'assignee',p_actor,
+        'cost_type','Labor','starts_at',timer.started_at,'ends_at',finish,'rate',timer.rate,'amount',amount)
+    ),p_event=>jsonb_build_object('origin','work_timer','timer',timer.id));
+    update public.app_maintenance_timers set stopped_at=finish,cost_id=cost.id where id=timer.id returning * into timer;
+    insert into public.app_events(record_id,actor_id,type,detail) values(item.id,p_actor,'labor_stopped',
+      jsonb_build_object('timer',timer.id,'cost',cost.id,'amount',amount));
+  else raise exception 'SCHEDULE: Choose a timer action.';end if;
+  return to_jsonb(timer);
+end;
+$$;
+revoke all on function public.app_maintenance_clock(uuid,uuid,uuid,text) from public,anon,authenticated;
+grant execute on function public.app_maintenance_clock(uuid,uuid,uuid,text) to service_role;
+
+create table public.app_maintenance_preferences (
+  record_id uuid primary key references public.app_records(id) on delete cascade,
+  reminders boolean not null default false,
+  rating integer check (rating between 1 and 5),
+  feedback text check (length(feedback)<=800)
+);
+alter table public.app_maintenance_preferences enable row level security;
+revoke all on public.app_maintenance_preferences from anon,authenticated;
+grant select,insert,update on public.app_maintenance_preferences to service_role;
+
+create unique index app_maintenance_status_labels on public.app_records(location_id,(data->>'target'),(data->>'stage'))
+  where kind='maintenance_label' and status='active';
+
+create table public.app_maintenance_rule_runs (
+  rule_id uuid not null references public.app_records(id),
+  ticket_id uuid not null references public.app_records(id),
+  lead_id uuid not null references public.app_profiles(id),
+  created_at timestamptz not null default now(),
+  primary key(rule_id,ticket_id)
+);
+alter table public.app_maintenance_rule_runs enable row level security;
+revoke all on public.app_maintenance_rule_runs from anon,authenticated;
+grant select,insert on public.app_maintenance_rule_runs to service_role;
+
+create function public.app_maintenance_escalation_candidates(p_rule uuid default null)
+returns table(rule_id uuid,ticket_id uuid,priority text,lead_id uuid)
+language sql stable set search_path=public,pg_catalog as $$
+  select rule.id,work.id,work.data->>'priority',rule.assignee_id
+  from public.app_records rule join public.app_records work on work.location_id=rule.location_id and work.kind='ticket'
+  join public.app_profiles lead on lead.id=rule.assignee_id and lead.active and lead.role<>'customer'
+    and (lead.location_id is null or lead.location_id=rule.location_id)
+  where rule.kind='routing_rule' and (rule.status='active' or p_rule is not null and rule.status='paused')
+    and (p_rule is null or rule.id=p_rule)
+    and work.status in ('new','triaged','awaiting_approval','approved','scheduled','in_progress')
+    and (rule.data->>'priority'='Any' or work.data->>'priority'=rule.data->>'priority')
+    and work.assignee_id is distinct from rule.assignee_id
+    and (work.assignee_id is null or rule.data->>'replace_assignee'='true')
+    and (work.data->>'resolution_due_at')::timestamptz+make_interval(hours=>coalesce((rule.data->>'grace_hours')::integer,0))<=now()
+    and not exists(select 1 from public.app_maintenance_rule_runs prior where prior.rule_id=rule.id and prior.ticket_id=work.id)
+  order by (work.data->>'resolution_due_at')::timestamptz,rule.id
+  limit 100
+$$;
+revoke all on function public.app_maintenance_escalation_candidates(uuid) from public,anon,authenticated;
+grant execute on function public.app_maintenance_escalation_candidates(uuid) to service_role;
+
+create function public.app_maintenance_run_escalations()
+returns integer language plpgsql set search_path=public,pg_catalog as $$
+declare candidate record; item public.app_records; count_applied integer:=0;
+begin
+  for candidate in select * from public.app_maintenance_escalation_candidates() limit 40 loop
+    select * into item from public.app_records where id=candidate.ticket_id for update skip locked;
+    if item.id is null or not exists(
+      select 1 from public.app_maintenance_escalation_candidates(candidate.rule_id) where ticket_id=item.id
+    ) or not exists(select 1 from public.app_records where id=candidate.rule_id and status='active')
+    then continue;end if;
+    insert into public.app_maintenance_rule_runs(rule_id,ticket_id,lead_id)
+      values(candidate.rule_id,item.id,candidate.lead_id) on conflict do nothing;
+    if not found then continue;end if;
+    update public.app_records set assignee_id=candidate.lead_id,
+      data=data||jsonb_build_object('assignee',candidate.lead_id),version=version+1,updated_at=now() where id=item.id;
+    insert into public.app_events(record_id,type,detail) values(item.id,'automated_escalation',
+      jsonb_build_object('rule',candidate.rule_id,'assignee',candidate.lead_id));
+    count_applied:=count_applied+1;
+  end loop;
+  return count_applied;
+end;
+$$;
+revoke all on function public.app_maintenance_run_escalations() from public,anon,authenticated;
+grant execute on function public.app_maintenance_run_escalations() to service_role;
+
+create index app_maintenance_events_status on public.app_events(record_id,created_at) where type='status_changed';

@@ -2,6 +2,7 @@
 
 import { useEffect, useState, type FormEvent } from "react";
 import Link from "next/link";
+import { MaintenancePreferences } from "./maintenance-preferences";
 import { definition } from "@/lib/definition";
 import type { AppDefinition, PaymentPurpose, PortalView } from "@/lib/model";
 import { stringValue } from "@/lib/model";
@@ -141,7 +142,14 @@ export function PublicPortal({token}:{token:string}) {
           {command === "accept" ? "Confirm acceptance" : command === "waiver" ? "Submit signed waiver" : command === "cancel" ? "Confirm cancellation" : "Send message"}
         </button><button type="button" className="button subtle" onClick={() => setCommand(null)}>Back</button></div>
       </form>: null}
-      {record.kind === "ticket" && ["new","triaged","scheduled","in_progress"].includes(record.status) ? <div className="panel pad panel-gap">
+      {record.optionalReminders!==undefined?<MaintenancePreferences token={token} record={record}
+        reload={async()=>setView(await requestJson<PortalView>(route))}/>:null}
+      {record.linkedWork?.length ? <section className="panel pad panel-gap"><h2>Work on this request</h2>
+        <ul className="payment-list">{record.linkedWork.map((item,index)=><li key={item.title+index}>
+          <div><strong>{item.title}</strong>{item.resolution?<p>{item.resolution}</p>:null}
+            {item.starts_at?<small>{displayDate(item.starts_at,zone)}</small>:null}</div><Status value={item.status}/>
+        </li>)}</ul></section>:null}
+      {["request","ticket"].includes(record.kind) && ["new","triaged","accepted","scheduled","in_progress"].includes(record.status) ? <div className="panel pad panel-gap">
         <label className="field"><span>Attach a photo</span><input type="file" disabled={busy} accept="image/jpeg,image/png,image/webp"
           onChange={(event) => {const photo = event.target.files?.[0]; if(photo) void upload(photo);}}/></label>
       </div>:null}

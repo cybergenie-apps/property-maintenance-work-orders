@@ -49,7 +49,7 @@ export type EventRow = {
   created_at: string;
 };
 
-export type FileRow = { id: string; filename: string; mime: string; created_at: string };
+export type FileRow = { id: string; filename: string; mime: string; created_at: string; procedure_step?:string|null };
 export type MessageRow = {
   id: string;
   record_id: string;
@@ -63,6 +63,10 @@ export type MessageRow = {
   last_error: string | null;
   provider_id: string | null;
   attempts: number;
+  expected_visit?:string|null;
+  expected_visit_at?:string|null;
+  assignment_version?: number | null;
+  assignment_profile?:string|null;
 };
 export type Charge = {
   id: string;
@@ -88,7 +92,7 @@ export type Field = {
   key: string;
   label: string;
   type: "text" | "textarea" | "email" | "phone" | "date" | "datetime" | "integer" |
-    "money" | "percent" | "toggle" | "select" | "reference" | "references" | "person" | "lines";
+    "money" | "percent" | "toggle" | "select" | "reference" | "references" | "person" | "people" | "lines";
   required?: boolean;
   choices?: readonly string[];
   target?: string;
@@ -191,6 +195,7 @@ export type PublicOffer = {
 };
 
 export type PortalView = {
+  linkedWork?: {title:string;status:string;starts_at:string|null;resolution:string}[];
   id: string;
   title: string;
   kind: string;
@@ -204,6 +209,9 @@ export type PortalView = {
   canAccept: boolean;
   canCancel: boolean;
   canMessage: boolean;
+  optionalReminders?:boolean;
+  feedbackEligible?:boolean;
+  feedbackRating?:number|null;
   canWaive: boolean;
   signature?: string;
   payments: { purpose: PaymentPurpose; label: string; amount: number }[];
@@ -238,6 +246,7 @@ export function allowedStates(entity: Entity, status: string): readonly string[]
 export function canView(profile: Profile, record: AppRecord) {
   if (profile.role === "owner" || profile.role === "manager") return true;
   if (profile.role === "staff") return !profile.location_id || profile.location_id === record.location_id;
-  if (profile.role === "vendor") return record.assignee_id === profile.id;
+  if (profile.role === "vendor") return (!profile.location_id||profile.location_id===record.location_id) &&
+    (record.assignee_id === profile.id || record.kind==="ticket" && valueArray(record.data.helper_ids).includes(profile.id));
   return !!profile.customer_id && (record.id === profile.customer_id || record.customer_id === profile.customer_id);
 }

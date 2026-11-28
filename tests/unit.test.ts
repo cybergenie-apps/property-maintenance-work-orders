@@ -75,3 +75,21 @@ test("work order targets separate upcoming, overdue, and resolved work", () => {
   assert.equal(deadlineStatus({...ticket,status:"completed"},now+86400000),"resolved");
   assert.equal(deadlineStatus({...ticket,data:{}},now),"no_target");
 });
+
+test("property triage groups active requests and scheduled visits without double-counting linked work", async () => {
+  const {propertyTriage} = await import("../lib/triage");
+  const { now, future, due } = {now:Date.parse("2026-11-27T12:00:00Z"),future:"2026-11-28T14:00:00Z",due:"2026-11-27T10:00:00Z"};
+  const inputs = [
+    {id:"p1",kind:"location",title:"Main",data:{}},
+    {id:"req",kind:"request",status:"new",location_id:"p1",data:{priority:"Emergency",resolution_due_at:due}},
+    {id:"work",kind:"ticket",status:"scheduled",location_id:"p1",parent_id:"req",starts_at:future,data:{priority:"Emergency",resolution_due_at:due}},
+  ].map(row => ({
+    title:"Synthetic work",status:"active",customer_id:null,location_id:null,assignee_id:null,parent_id:null,
+    starts_at:null,ends_at:null,hold_until:null,amount_cents:0,version:1,
+    created_at:"2026-11-27T08:00:00Z",updated_at:"2026-11-27T08:00:00Z",...row,
+  })) as import("../lib/model").AppRecord[];
+  const [building] = propertyTriage(inputs,now);
+  assert.deepEqual(building.items.emergency.map(row => row.id),["req"]);
+  assert.deepEqual(building.items.overdue.map(row => row.id),["req"]);
+  assert.deepEqual(building.items.upcoming.map(row => row.id),["work"]);
+});

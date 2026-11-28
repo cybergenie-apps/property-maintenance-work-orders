@@ -10,12 +10,15 @@ import type { AppDefinition, AppRecord, Conversion, Entity, Profile, RecordDraft
 import { closedStates, isOperator, labelFor, stringValue } from "@/lib/model";
 import { fieldToDraft } from "@/lib/validation";
 import { ApiError, displayDate, Failure, Glyph, messageOf, Money, requestJson, Status } from "./ui";
+import { BusinessReport } from "./business-report";
 import { RecordEditor } from "./record-editor";
-import { Calendar, Dashboard, Reports, Team } from "./workspace-views";
+import { Calendar, Dashboard, Team } from "./workspace-views";
 
 const app:AppDefinition = definition;
 type WorkspaceData = {profile:Profile;records:AppRecord[];team:Profile[];zone:string;mode:"live"|"demo"|"disabled"};
 type Editing = {key:string;kind:string;record?:AppRecord;initial?:RecordDraft};
+
+import { PropertyTriage } from "./property-triage";
 
 export function Workspace() {
   const router = useRouter();
@@ -98,10 +101,10 @@ export function Workspace() {
     if (filter && row.status !== filter) return false;
     if (!showOlder && !filter && closedStates.has(row.status)) return false;
     const query = search.trim().toLowerCase();
-    return !query || [row.title,row.status,records.find(({id}) => id === row.customer_id)?.title,
+    return !query || [row.title,row.status,stringValue(row.data.tags),records.find(({id}) => id === row.customer_id)?.title,
       records.find(({id}) => id === row.location_id)?.title].some((value) => value?.toLowerCase().includes(query));
   });
-  const screenName = entity?.plural ?? ({overview:"Overview",calendar:"Calendar",reports:"Reports",team:"Team access"}[screen] || app.title);
+  const screenName = entity?.plural ?? ({overview:"Overview",triage:"Property triage",calendar:"Calendar",reports:"Reports",team:"Team access"}[screen] || app.title);
   const editorEntity = editing && app.entities.find(({key}) => key === editing.kind);
   const sections = [
     {id:"operations",label:"Operations"},
@@ -120,6 +123,8 @@ export function Workspace() {
         <div className="nav-group">
           <button className={screen==="overview"?"selected":""} aria-current={screen==="overview"?"page":undefined}
             onClick={() => navigate("overview")}><Glyph name="overview"/><span>Overview</span></button>
+          {operator ? <button className={screen==="triage"?"selected":""} aria-current={screen==="triage"?"page":undefined}
+            onClick={() => navigate("triage")}><Glyph name="inbox"/><span>Property triage</span></button> : null}
           <button className={screen==="calendar"?"selected":""} aria-current={screen==="calendar"?"page":undefined}
             onClick={() => navigate("calendar")}><Glyph name="calendar"/><span>Calendar</span></button>
         </div>
@@ -161,8 +166,9 @@ export function Workspace() {
           <button className="icon plain" aria-label="Dismiss status" onClick={() => setUpdate("")}><Glyph name="close" size={14}/></button></div>:null}
         {screen==="overview" ? <Dashboard profile={profile} records={records} zone={zone} onOpen={open} onNavigate={navigate}
           onAdd={() => begin(app.focus[0])}/>:null}
+        {screen==="triage" && operator ? <PropertyTriage records={records} zone={zone} onOpen={open} refresh={refresh}/> : null}
         {screen==="calendar" ? <Calendar records={records} zone={zone} onOpen={open}/>:null}
-        {screen==="reports" && operator ? <Reports records={records} zone={zone}/>:null}
+        {screen==="reports" && operator ? <BusinessReport records={records} zone={zone} onOpen={open}/>:null}
         {screen==="team" && operator ? <Team team={team} records={records} profile={profile} mode={mode} refresh={refresh}/>:null}
         {entity ? <>
           <div className="view-heading">

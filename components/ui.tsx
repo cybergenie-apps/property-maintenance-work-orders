@@ -38,9 +38,9 @@ export function displayDate(date:string|null|undefined,zone?:string,includeTime 
 const calm = new Set(["active","accepted","completed","confirmed","paid","closed","done","checked_in","reserved","approved","complete"]);
 const warm = new Set(["pending","held","awaiting_approval","due_soon","payment_due","waitlisted","proposed","sent","triaged","open","paused","retry"]);
 const alert = new Set(["overdue","expired","declined","cancelled","void","needs_review","failed","issue","out_of_service"]);
-export function Status({value}:{value:string}) {
-  const color = calm.has(value) ? "calm" : warm.has(value) ? "warm" : alert.has(value) ? "alert" : "neutral";
-  return <span className={"status "+color}><span aria-hidden="true"/>{labelFor(value)}</span>;
+export function Status({value,label,style}:{value:string;label?:string;style?:string}) {
+  const color = style ?? (calm.has(value) ? "calm" : warm.has(value) ? "warm" : alert.has(value) ? "alert" : "neutral");
+  return <span className={"status "+color}><span aria-hidden="true"/>{label||labelFor(value)}</span>;
 }
 
 export class ApiError extends Error {
@@ -59,9 +59,10 @@ export function messageOf(error:unknown) {
   return error instanceof Error ? error.message : "The request could not be completed.";
 }
 
-export async function sendFile(file:File,scope:{id?:string;token?:string}) {
+export async function sendFile(file:File,scope:{id?:string;token?:string;step?:number}) {
   const body = new FormData();
   body.set("file",file);
+  if(scope.step!==undefined)body.set("step",String(scope.step));
   if (scope.id) body.set("id",scope.id);
   if (scope.token) body.set("token",scope.token);
   const result = await fetch("/api/file",{method:"POST",body});
@@ -105,7 +106,7 @@ function LineItems({id,value,change}:{id:string;value:unknown;change:(value:unkn
 export function FieldInput({field,value,change,records,people,choices,timezone,prefix="field"}:FieldProps) {
   const id = prefix + "-" + field.key;
   const input = (typeof value === "string" || typeof value === "number") ? String(value) : "";
-  const options = choices ?? (field.type === "person" ? (people ?? []).map((person) => ({id:person.id,title:person.name}))
+  const options = choices ?? ((field.type === "person"||field.type==="people") ? (people ?? []).map((person) => ({id:person.id,title:person.name}))
     : (records ?? []).filter((row) => row.kind === field.target && !["archived","inactive"].includes(row.status))
       .map((row) => ({id:row.id,title:row.title})));
   if (field.type === "toggle") return <label className="toggle-line" htmlFor={id}>
@@ -113,7 +114,7 @@ export function FieldInput({field,value,change,records,people,choices,timezone,p
     <span>{field.label}{field.hint ? <small>{field.hint}</small> : null}</span>
   </label>;
 
-  if (field.type === "references") {
+  if (field.type === "references"||field.type==="people") {
     const selected = Array.isArray(value) ? value as string[] : [];
     return <fieldset className="field choices">
       <legend>{field.label}</legend>
@@ -171,7 +172,7 @@ export function lineItems(value:unknown):LineItem[] {
 }
 
 export function defaultValue(field:Field) {
-  if (field.type === "references" || field.type === "lines") return [];
+  if (field.type === "references" || field.type==="people" || field.type === "lines") return [];
   if (field.type === "money") return centsInput(numberValue(field.default));
   return field.default ?? "";
 }

@@ -1,3 +1,5 @@
+import { contactPreference } from "./maintenance-notices";
+import { propertyForm,validatePropertyAnswers } from "./property-forms";
 import { createHash, createHmac, randomBytes, randomUUID } from "node:crypto";
 import type { Intake, AppRecord, FieldValue, Profile, PublicOffer, PortalView, RecordData } from "./model";
 import { labelFor, numberValue, stringValue } from "./model";
@@ -35,11 +37,15 @@ export async function publicCatalog() {
       .in("status",["open","active"]).order("starts_at",{ascending:true,nullsFirst:false}).limit(250);
     if (mode.futureOnly) query = query.gt("starts_at",new Date().toISOString());
     const rows = must(await query) as AppRecord[];
+    const locationIds=[...new Set(rows.map(row=>row.location_id).filter(Boolean))];
+    const locations=mode.catalog==="unit" && locationIds.length
+      ? must(await db.from("app_records").select("id,data").eq("kind","location").in("id",locationIds))??[]:[];
+    const questionMap=new Map(locations.map(row=>[row.id,JSON.stringify(propertyForm(row.data.request_questions))]));
     catalog[mode.key] = rows.map((row) => ({
       id:row.id,title:row.title,starts_at:row.starts_at,ends_at:row.ends_at,description:stringValue(row.data.description) || null,
-      amount_cents:row.amount_cents,detail:Object.fromEntries(
+      amount_cents:row.amount_cents,detail:{...Object.fromEntries(
         [...mode.catalogFields ?? [],"activity","timezone"].filter((key) => row.data[key] !== undefined).map((key) => [key,row.data[key]]),
-      ),
+      ),request_schema:questionMap.get(row.location_id)||null},
     }));
   }
   const options: {id:string; kind:string; activity:string; title:string; amount:number}[] = [];
@@ -121,8 +127,15 @@ export async function submitIntake(input: IntakeInput) {
   if (mode.kind === "pass" && offer?.data.period === "once") {
     data.expires_on = new Date(Date.now() + numberValue(offer.data.duration) * 86400000).toISOString().slice(0,10);
   }
-  if (mode.kind === "ticket" && offer?.location_id) {
+  let requestForm:RecordData={};
+  if (mode.kind === "request" && offer?.location_id) {
     const property = await recordById(db,offer.location_id);
+    const questions=propertyForm(property.data.request_questions);
+    const supplied=input.data.request_schema;
+    if(questions.length || typeof supplied==="string" && supplied!=="[]") {
+      if(supplied!==JSON.stringify(questions)) throw new AppError("The property form changed. Reload it before submitting.",409,"STALE");
+      requestForm={request_schema:JSON.stringify(questions),request_answers:JSON.stringify(validatePropertyAnswers(questions,input.data.request_answers,true))};
+    }
     if (data.priority === "Emergency" && (property.data.emergency_notes || property.data.after_hours_phone)) {
       data.public_update = stringValue(property.data.emergency_notes) + (property.data.after_hours_phone
         ? " Call " + stringValue(property.data.after_hours_phone) + "." : "");
@@ -153,6 +166,7 @@ export async function submitIntake(input: IntakeInput) {
   if (input.smsConsent && !phone) throw new AppError("Enter a mobile number to receive text updates.");
   const run = async (nextStatus: string) => {
     const prepared = await prepareRecord(db,{id:randomUUID(),kind:mode.kind,title,status:nextStatus,data});
+    Object.assign(prepared.row.data,requestForm);
     return first(must(await db.rpc("app_create_intake",{
       p_key:input.requestId,p_bucket:fingerprint,p_contact:{name:input.name,email:input.email,phone,sms_consent:input.smsConsent},
       p_row:prepared.row,p_resources:prepared.resources,p_quantity:prepared.quantity,p_credit:prepared.credit,
@@ -190,7 +204,16 @@ export async function portalView(db: AdminClient, row: AppRecord): Promise<Porta
   }
   data.timezone = row.data.timezone ?? null;
   data.payment_status = row.data.payment_status ?? null;
+  const work = row.kind==="request" ? must(await db.from("app_records").select("title,status,starts_at,data")
+    .eq("kind","ticket").eq("parent_id",row.id).order("created_at")) as AppRecord[] : [];
+  const preferences=["request","ticket"].includes(row.kind)?await contactPreference(db,row.id):null;
   return {
+    ...(["request","ticket"].includes(row.kind)?{
+      optionalReminders:preferences?.reminders??false,feedbackEligible:["completed","closed","resolved"].includes(row.status),
+      feedbackRating:preferences?.rating??null,
+    }:{}),
+    linkedWork:work.map(item=>({title:item.title,status:item.status,starts_at:item.starts_at,
+      resolution:stringValue(item.data.resolution || item.data.public_update)})),
     id:row.id,kind:row.kind,title:row.title,status:expired ? "expired" : row.status,amount_cents:row.amount_cents,
     paid_cents:numberValue(row.data.paid_cents),hold_until:row.hold_until,starts_at:row.starts_at,ends_at:row.ends_at,data,
     signature:stringValue(row.data.signed_name) || undefined,
