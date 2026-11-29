@@ -3,6 +3,7 @@
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import Link from "next/link";
 import { ProcedureChecklist } from "./procedure-checklist";
+import { maintenanceWorkTypes } from "@/lib/work-types";
 import { procedureSteps } from "@/lib/procedure";
 import { MaintenanceRulePreview } from "./maintenance-rule-preview";
 import { maintenanceLabels } from "@/lib/status-labels";
@@ -43,6 +44,7 @@ export function RecordEditor({entity,record,initial,records,people,profile,zone,
   const [error,setError] = useState("");
   const [answers,setAnswers]=useState(()=>answersOf(record?.data.completion_answers));
   const [notice,setNotice] = useState("");
+  const [acknowledged,setAcknowledged] = useState(false);
   const [share,setShare] = useState("");
   const [checkout,setCheckout] = useState<Checkout|null>(null);
   const [refund,setRefund] = useState("");
@@ -50,6 +52,11 @@ export function RecordEditor({entity,record,initial,records,people,profile,zone,
   const [billingAction,setBillingAction] = useState<"pause"|"resume"|"cancel"|null>(null);
   const [refundAmount,setRefundAmount] = useState("");
   const operator = isOperator(profile);
+  const selectedProperty=records.find(row=>row.kind==="location"&&row.id===(data.location||record?.location_id));
+  const workTypes=[...new Set([...maintenanceWorkTypes(selectedProperty?.data.work_types),stringValue(data.work_type)].filter(Boolean))];
+  const managesPolicy=profile.role==="owner"||profile.role==="manager";
+  const closeoutRequired=record?.data.closeout_required===true||
+    records.some(row=>row.kind==="location"&&row.id===record?.location_id&&row.data.require_closeout_signoff===true);
   const editable = operator || profile.role === "vendor" && record?.kind === "ticket";
   const refZone = records.find(({id}) => id === data.location)?.data.timezone ?? record?.data.timezone;
   const timeZone = stringValue(refZone) || zone;
@@ -178,11 +185,15 @@ export function RecordEditor({entity,record,initial,records,people,profile,zone,
             <label className="field"><span>Name</span><input required value={title} maxLength={180} readOnly={!operator}
               onChange={(event)=>setTitle(event.target.value)}/></label>
             <label className="field"><span>Status</span><select aria-label="Status" value={status} onChange={(event)=>setStatus(event.target.value)}>
-              {[...choices].sort((a,b)=>(labels.get(a)?.order??100)-(labels.get(b)?.order??100))
+              {choices.filter(item=>item!=="closed"||record?.status==="closed"||entity.key!=="ticket"||!closeoutRequired)
+                .sort((a,b)=>(labels.get(a)?.order??100)-(labels.get(b)?.order??100))
                 .map(item=><option value={item} key={item}>{labels.get(item)?.label||labelFor(item)}</option>)}</select></label>
-            {entity.fields.filter((field)=>!["procedure_results","procedure_owners"].includes(field.key) && (operator || ["starts_at","ends_at","resolution"].includes(field.key))).map((field)=><FieldInput key={field.key}
-              field={field} timezone={timeZone} value={data[field.key]} records={records} people={people}
-              change={(value)=>setData((before)=>({...before,[field.key]:value}))}/>)}
+            {entity.fields.filter((field)=>!["procedure_results","procedure_owners"].includes(field.key) &&
+              (!["require_closeout_signoff","work_types"].includes(field.key)||managesPolicy) &&
+              (field.key!=="work_type"||workTypes.length>0) && (operator || ["starts_at","ends_at","resolution"].includes(field.key))).map((field)=><FieldInput key={field.key}
+              field={field.key==="work_type"?{...field,type:"select",choices:workTypes}:field} timezone={timeZone}
+              value={data[field.key]} records={records} people={people}
+              change={(value)=>setData((before)=>({...before,[field.key]:value,...(field.key==="location"?{work_type:""}:{})}))}/>)}
             {operator && priced.length && entity.fields.some((field)=>field.key==="line_items") ? <div className="field wide">
               <label htmlFor="price-book-select">Use the price book</label>
               <div className="actions"><select id="price-book-select" value={priceItem} onChange={(event)=>setPriceItem(event.target.value)}>
@@ -207,6 +218,20 @@ export function RecordEditor({entity,record,initial,records,people,profile,zone,
           </section>:null}
           {entity.fields.some((field)=>field.type==="datetime") ? <p className="muted">Times in {timeZone.replaceAll("_"," ")}.</p>:null}
         </form>: null}
+        {operator&&record?.kind==="ticket"&&record.status==="completed"?<section className="panel-gap pad-divider">
+          <h3>Closeout sign-off</h3>
+          <p className="muted">{closeoutRequired?"A staff sign-off is required at this property. ":""}Approve the completion evidence saved on this work order.</p>
+          <label className="toggle-line"><input type="checkbox" checked={acknowledged} onChange={event=>setAcknowledged(event.target.checked)}/>
+            <span>I reviewed the saved work and approve closing it.</span></label>
+          <button type="button" className="button subtle" disabled={!acknowledged||busy} onClick={async()=>{
+            const saved=await run(()=>requestJson<AppRecord>("maintenance/closeout",{id:record.id,version:record.version,acknowledged}));
+            if(saved){setStatus(saved.status);setData(beginning(entity,saved));setNotice("Work order signed and closed.");await onSave(saved);}
+          }}>Sign off and close</button>
+        </section>:null}
+        {operator&&record?.kind==="ticket"&&record.data.closeout_signed_at?<section className="notice">
+          <strong>Signed off by {stringValue(record.data.closeout_signed_name)}</strong>
+          <p>{displayDate(stringValue(record.data.closeout_signed_at),timeZone)} · Work order revision {numberValue(record.data.closeout_signed_version)}</p>
+        </section>:null}
         {!operator && record ? <dl className="read-grid">
           {entity.fields.filter((field)=>record.data[field.key] != null && field.type!=="lines").map((field)=><div key={field.key}>
             <dt>{field.label}</dt><dd>{displayDetail(field,detail?.view?.data[field.key] ?? record.data[field.key],timeZone)}</dd>

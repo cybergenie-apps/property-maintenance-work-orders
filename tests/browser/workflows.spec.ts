@@ -513,3 +513,88 @@ testWithGuest("suite account combines prior tenancies and posted charges within 
   await signIn(guest,fixture.vendorEmail);
   expect((await guest.request.get("/api/maintenance/account?id="+unit)).status()).toBe(403);
 });
+
+testWithGuest("property closeout is an authenticated sign-off on an identifiable version of completed work",async ({page,guest})=>{
+  await signIn(page);
+  async function put(draft:Record<string,unknown>) {
+    const response=await page.request.post("/api/record",{data:draft});
+    expect(response.ok(),await response.text()).toBeTruthy();
+    return await response.json() as AppRecord;
+  }
+  const property=await put({kind:"location",title:"West Annex",status:"active",data:{timezone:zone}});
+  const asset=await put({kind:"asset",title:"West Annex air handler",status:"active",data:{location:property.id,serial:"HVAC-WA-003"}});
+  const preceding=await put({kind:"ticket",title:"Existing optional close",status:"completed",data:{location:property.id}});
+  expect((await put({kind:"ticket",id:preceding.id,version:preceding.version,title:preceding.title,status:"closed"})).status).toBe("closed");
+  await put({kind:"location",id:property.id,version:property.version,title:property.title,data:{require_closeout_signoff:true}});
+
+  await page.reload();
+  await page.getByTestId("nav-asset").click();
+  await page.getByRole("textbox",{name:"Search assets"}).fill("HVAC-WA-003");
+  await page.getByRole("button",{name:asset.title,exact:false}).first().click();
+  await dialog(page).getByRole("button",{name:"Start work order for this asset",exact:true}).click();
+  await expect(dialog(page).getByRole("combobox",{name:"Asset",exact:true})).toHaveValue(asset.id);
+  await expect(dialog(page).getByRole("combobox",{name:"Location",exact:true})).toHaveValue(property.id);
+  await page.screenshot({path:"artifacts/asset-work-order.png",animations:"disabled",fullPage:true});
+
+  const order=await put({kind:"ticket",title:"Inspect West Annex thermostat",status:"completed",
+    data:{location:property.id,asset:asset.id,resolution:"Replaced the sensor and verified start-up."}});
+  const attempted=await page.request.post("/api/record",{data:{kind:"ticket",id:order.id,version:order.version,title:order.title,status:"closed",
+    data:{closeout_signed_name:"Unverified signer"}}});
+  expect(attempted.status()).toBe(409);
+  expect((await attempted.json()).code).toBe("SIGNOFF");
+  await signIn(guest,fixture.vendorEmail);
+  const signed={id:order.id,version:order.version,acknowledged:true};
+  expect((await guest.request.post("/api/maintenance/closeout",{data:signed})).status()).toBe(403);
+
+  await page.goto("/workspace?record="+order.id);
+  const approve=dialog(page).getByRole("button",{name:"Sign off and close"});
+  await expect(approve).toBeDisabled();
+  await dialog(page).getByRole("checkbox",{name:"I reviewed the saved work and approve closing it."}).check();
+  await approve.click();
+  const proof=dialog(page).getByText("Signed off by Riley Chen");
+  await expect(proof).toBeVisible();
+  await proof.scrollIntoViewIfNeeded();
+  await page.screenshot({path:"artifacts/work-order-signoff.png",animations:"disabled",fullPage:true});
+  const history=await (await page.request.get("/api/record?id="+order.id)).json();
+  expect(history.events).toEqual(expect.arrayContaining([expect.objectContaining({type:"closeout_signed",
+    detail:expect.objectContaining({signer:"Riley Chen",approved_version:order.version,resolution:"Replaced the sensor and verified start-up."})})]));
+  expect((await page.request.post("/api/maintenance/closeout",{data:signed})).status()).toBe(409);
+});
+
+testWithGuest("property-specific work types stay attached after the property retires the label",async ({page,guest})=>{
+  await signIn(page);
+  async function put(draft:Record<string,unknown>) {
+    const response=await page.request.post("/api/record",{data:draft});
+    expect(response.ok(),await response.text()).toBeTruthy();
+    return await response.json() as AppRecord;
+  }
+  const property=await put({kind:"location",title:"Annex with work types",status:"active",
+    data:{timezone:zone,work_types:"Door access\nSuite reset"}});
+  const suite=await put({kind:"unit",title:"Annex Suite 103",status:"active",data:{location:property.id,public:true}});
+  const email=uniqueEmail("work-type");
+  const ticket={requestId:randomUUID(),mode:"ticket",offer:suite.id,name:"Jordan Maintenance Guest",email,
+    data:{description:"The access card stopped working.",work_type:"Door access"}};
+  expect((await guest.request.post("/api/intake",{data:{...ticket,data:{...ticket.data,work_type:"Unknown type"}}})).status()).toBe(400);
+  await guest.goto("/request");
+  await guest.getByRole("radio",{name:/Annex Suite 103/}).check();
+  const classification=guest.getByRole("combobox",{name:"Work type",exact:true});
+  await classification.selectOption("Door access");
+  await guest.screenshot({path:"artifacts/property-work-types.png",animations:"disabled",fullPage:true});
+  const submitted=await guest.request.post("/api/intake",{data:ticket});
+  expect(submitted.ok(),await submitted.text()).toBeTruthy();
+  const {id}=await submitted.json();
+  let row=(await (await page.request.get("/api/workspace")).json()).records.find((item:AppRecord)=>item.id===id) as AppRecord;
+  expect(row.data.work_type).toBe("Door access");
+  await put({kind:"location",id:property.id,title:property.title,version:property.version,data:{work_types:"Suite reset"}});
+  for(const status of ["triaged","accepted"]) {
+    row=await put({kind:"request",id:row.id,version:row.version,title:row.title,status});
+    expect(row.data.work_type).toBe("Door access");
+  }
+  await page.goto("/workspace?record="+row.id);
+  await dialog(page).getByRole("button",{name:"Create linked work order",exact:true}).click();
+  await expect(dialog(page).getByRole("combobox",{name:"Work type",exact:true})).toHaveValue("Door access");
+  const linked=await put({kind:"ticket",title:"Replace the access card",status:"triaged",data:{request:row.id,work_type:"Door access"}});
+  expect(linked.data.work_type).toBe("Door access");
+  const newRequest=await guest.request.post("/api/intake",{data:{...ticket,requestId:randomUUID()}});
+  expect(newRequest.status()).toBe(400);
+});

@@ -101,7 +101,8 @@ export function Workspace() {
     if (filter && row.status !== filter) return false;
     if (!showOlder && !filter && closedStates.has(row.status)) return false;
     const query = search.trim().toLowerCase();
-    return !query || [row.title,row.status,stringValue(row.data.tags),records.find(({id}) => id === row.customer_id)?.title,
+    if(query&&row.kind==="asset"&&stringValue(row.data.serial).toLowerCase().includes(query))return true;
+    return !query || [row.title,row.status,stringValue(row.data.tags),stringValue(row.data.work_type),records.find(({id}) => id === row.customer_id)?.title,
       records.find(({id}) => id === row.location_id)?.title].some((value) => value?.toLowerCase().includes(query));
   });
   const screenName = entity?.plural ?? ({overview:"Overview",triage:"Property triage",calendar:"Calendar",reports:"Reports",team:"Team access"}[screen] || app.title);

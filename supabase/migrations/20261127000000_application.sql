@@ -191,6 +191,9 @@ declare
   hold timestamptz := (p_row->>'hold_until')::timestamptz;
   cap integer;
   pass_cycle integer;
+  signoff_actor public.app_profiles;
+  closeout_required boolean;
+  closing_with_signoff boolean := false;
 begin
   if p_row->>'kind'='occupancy' and p_row->>'status'<>'archived' then
     perform id from public.app_records where id=(p_row->>'parent_id')::uuid and kind='unit' for update;
@@ -212,6 +215,30 @@ begin
     end if;
   elsif coalesce((p_row->>'version')::integer,0) <> 0 then
     raise exception 'STALE: This record is no longer available.';
+  end if;
+
+  if p_row->>'kind'='ticket' then
+    perform id from public.app_records where kind='location' and
+      id in (previous.location_id,(p_row->>'location_id')::uuid) order by id for share;
+    closeout_required:=coalesce(previous.data->>'closeout_required'='true',false) or exists(
+      select 1 from public.app_records property where property.kind='location'
+      and property.id in (previous.location_id,(p_row->>'location_id')::uuid)
+      and property.data->>'require_closeout_signoff'='true');
+    p_row:=jsonb_set(p_row,'{data}',p_row->'data'||jsonb_build_object('closeout_required',closeout_required));
+    if (p_row->>'status')='closed' and previous.status is distinct from 'closed' then
+      closing_with_signoff:=coalesce(p_event->>'origin'='signed_work_closeout',false);
+      if closeout_required and not closing_with_signoff then raise exception 'SIGNOFF: Review this work order and sign off before closing it.'; end if;
+      if closing_with_signoff then
+        select * into signoff_actor from public.app_profiles where id=p_actor and active
+          and (role in ('owner','manager') or role='staff' and (location_id is null or location_id=previous.location_id));
+        if signoff_actor.id is null or previous.status is distinct from 'completed'
+          or previous.location_id is distinct from (p_row->>'location_id')::uuid then
+          raise exception 'SIGNOFF: Only authorized staff can sign off completed work at this property.';
+        end if;
+        p_row:=jsonb_set(p_row,'{data}',p_row->'data'||jsonb_build_object(
+          'closeout_signed_at',now(),'closeout_signed_name',signoff_actor.name,'closeout_signed_version',previous.version));
+      end if;
+    end if;
   end if;
 
   -- Lock the old and new resources in consistent order. Include released resources so a
@@ -321,6 +348,12 @@ begin
     values (rid,p_actor,case when previous.id is null then 'created'
       when previous.status <> saved.status then 'status_changed' else 'updated' end,
       jsonb_build_object('from',previous.status,'to',saved.status) || coalesce(p_event,'{}'));
+  if closing_with_signoff then
+    insert into public.app_events(record_id,actor_id,type,detail) values(rid,p_actor,'closeout_signed',
+      jsonb_build_object('signer',signoff_actor.name,'approved_version',previous.version,'resolution',previous.data->>'resolution',
+        'attachment_ids',(select coalesce(jsonb_agg(id order by created_at,id),'[]'::jsonb)
+          from public.app_files where record_id=rid)));
+  end if;
   return saved;
 end
 $$;
