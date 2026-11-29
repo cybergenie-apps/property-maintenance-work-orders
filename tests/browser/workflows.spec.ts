@@ -488,8 +488,9 @@ testWithGuest("suite account combines prior tenancies and posted charges within 
   expect((await page.request.get("/api/maintenance/account?id="+fixture.ids.otherUnit)).status()).toBe(404);
   await page.goto("/workspace?record="+unit);
   await dialog(page).getByRole("button",{name:"View account history",exact:true}).click();
-  await expect(dialog(page).getByText("Prior tenant door repair",{exact:true})).toBeVisible();
-  await expect(dialog(page).getByText(/Posted bill-back \$85/)).toBeVisible();
+  const repair=dialog(page).getByRole("button",{name:/^Prior tenant door repair Morgan Design Office/});
+  await expect(repair).toBeVisible();
+  await expect(repair.getByText("Posted bill-back $85.00 · Approved $95.00",{exact:true})).toBeVisible();
   await dialog(page).getByRole("heading",{name:"Account history",exact:true}).scrollIntoViewIfNeeded();
   await page.screenshot({path:"artifacts/tenant-account-history.png",animations:"disabled",fullPage:true});
   await signIn(guest,fixture.vendorEmail);
