@@ -1,4 +1,4 @@
-# Tenant Maintenance
+# Tenant Maintenance: Property Maintenance and Work Order Software
 
 Tenant Maintenance is for small property managers running executive suites, residential units or mixed portfolios. Collect tenant repair requests and photos, triage and split work orders, approve costs, dispatch staff and vendors, and track service targets, inspections, preventive work, assets and labor. It can cover the maintenance workflow teams buy Property Meld or Building Engines Prism for.
 
@@ -31,3 +31,21 @@ The documented cloud setup uses Vercel for hosting, Supabase for data and sign-i
 | Resend and a domain | Used for app email and the guide’s Supabase SMTP setup for sign-in links and invitations. Verify a domain you control. Free allows 100 emails/day and 3,000/month. Domain registration is separate. [Resend plans](https://resend.com/pricing?product=transactional) |
 | Twilio | Optional for SMS and call forwarding. The 30-day trial lists 100 SMS and 75 call minutes for testing, with verified numbers and country restrictions. Production numbers, usage and applicable registration or carrier fees are billed. [Trial limits](https://www.twilio.com/docs/usage/trials) |
 | Google OAuth | Optional for Google sign-in. Create an OAuth client in your Google Cloud project. Access follows its consent settings and the app’s user permissions. [Configuration](https://supabase.com/docs/guides/auth/social-login/auth-google) |
+
+## Common questions
+
+### Can I give tenants a repair request form and assign work orders to vendors?
+
+Yes. Tenants can submit requests with photos and access details. Property teams can assign work orders, approve costs, and share progress with tenants. [See the workflow and screenshots](docs/FEATURES.md#workflow-screenshots).
+
+### Can I try it without cloud accounts?
+
+Yes. Run the seeded demo with Node 24, npm, and Docker. It uses fictional data and simulated integrations. [Local setup](docs/DEPLOY.md#run-it-locally)
+
+### What do I need to self-host it?
+
+The hosted setup uses Vercel and Supabase. The documented email setup uses Resend for invitations, sign-in links, and app email. You can run the app for your own business with no software license fee under [Elastic License 2.0](LICENSE). Hosting and provider fees may apply. [Cloud setup and account requirements](docs/DEPLOY.md#deploy-to-the-cloud)
+
+## Managed software by Cyber Genie
+
+Visit [Cyber Genie](https://getcybergenie.com/) for managed small business software and custom builds.
