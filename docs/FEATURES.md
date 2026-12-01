@@ -2,6 +2,27 @@
 
 Self-hostable requests, work orders, and vendor coordination for executive suites and small property portfolios. Start with the synthetic demo in the [deployment guide](DEPLOY.md).
 
+## Contents
+
+- [Feature overview](#feature-overview)
+- [Daily work](#daily-work)
+- [Resolution targets and overdue work](#resolution-targets-and-overdue-work)
+- [Workflow screenshots](#workflow-screenshots)
+- [Shared features](#shared-features)
+- [How to verify](#how-to-verify)
+- [Workflow references](#workflow-references)
+- [Property triage and assignment notices](#property-triage-and-assignment-notices)
+- [Request intake and linked work orders](#request-intake-and-linked-work-orders)
+- [Property teams, forms and labor](#property-teams-forms-and-labor)
+- [Updated workflow screenshots](#updated-workflow-screenshots)
+- [Supported features](#supported-features)
+
+## Feature overview
+
+- **Give tenants one place to report repairs**. Collect issue details, photos and access windows, then give the tenant a private link for progress.
+- **Coordinate staff and vendors**. Triage requests, split work into orders, approve costs and assign teams, procedures and appointments.
+- **Track property performance**. Review overdue and preventive work, suite and asset history, and labor and vendor charges.
+
 ## Daily work
 
 - Set up properties and executive suites, residential units, and shared areas. Provide tenants with a public request link, photos, access preferences, and appointment windows.
@@ -60,9 +81,9 @@ The overdue queue helps the property team see work that needs attention.
 ## Shared features
 
 - Private staff workspace, date and location controls, scoped access, responsive forms, and a printable view where an operational document is useful.
-- Public request and customer pages use access scoped to the current record. Operator staff can share an expiring link. Use the Activity tab for updates and attachments, and Customer tools for payments or queued messages where applicable.
+- Public request and customer pages use access scoped to the current record. Operator staff can share an expiring link. Use the Activity tab for updates and attachments, and Customer tools for queued messages.
 - CSV export for each record type, CSV preview and import, and repeatable imports using an optional `import_key`. Imports are limited to 100 rows per batch and save valid rows independently.
-- Operational reporting summarizes the most recent 1,000 records visible to the current workspace. Full CSV export per record type supports up to 10,000 records. Payments are in USD with operator-entered fees and taxes.
+- Operational reporting summarizes the most recent 1,000 records visible to the current workspace. Full CSV export per record type supports up to 10,000 records. Cost records are in USD.
 - Google sign-in per installation with Supabase email fallback. A verified Resend sender enables live email. Twilio supports consent-based SMS, delivery updates, replies on existing records, and STOP and START handling with Advanced Opt-Out. The same business number can forward incoming calls to a configured phone. Use [setup](DEPLOY.md) to see each provider's steps.
 
 ## How to verify
@@ -73,9 +94,7 @@ The browser suite exercises public requests and property-specific questions, ven
 
 ## Workflow references
 
-[Building Engines work orders](https://www.buildingengines.com/operations/work-orders/) · [MRI Angus](https://www.mrisoftware.com/products/angus/) · [Property Meld requests](https://help.propertymeld.com/hc/en-us/articles/45827528593939-How-to-Create-Manage-and-Cancel-Meld-Requests) · [Property Meld actionable insights](https://help.propertymeld.com/hc/en-us/articles/45926700631315-Actionable-Insights-Overview) · [MaintainX work order reports](https://help.getmaintainx.com/about-work-order-reports) · [openMAINT maintenance workflow](https://docs.cmdbuild.org/docs/overview/vertical-solutions/openmaint)
-
-The shared scope covers day-to-day first-party workflows. Vendor-operated marketplaces, live OTA and accounting sync, native mobile apps, payroll, and general-purpose website builders are separate products or integrations.
+See the [comparison with other tools](COMPARISON.md) for examples of where the workflows overlap.
 
 ## Property triage and assignment notices
 
@@ -146,3 +165,12 @@ An owner or manager can enable **Require staff sign-off before closing work** on
 An owner or manager can list up to 20 **Property work types** on a property, one per line. A tenant requesting work at a published suite can choose among that property's types. The work order inherits the request's classification. Use the list search to find requests or orders by type. If a type is retired, existing requests and their linked work retain it.
 
 ![After a tenant selects a suite, its work types appear on the request form.](screenshots/property-work-types.png)
+
+## Supported features
+
+- **Tenant intake and history**. Public maintenance requests, property-specific questions and work types, photos, access preferences, appointment windows, emergency and after-hours details, tenant portal activity, status and appointment reminders, completion feedback, suite and occupant history.
+- **Triage and assignment**. Property triage queues, multiple linked work orders per request, urgency-based resolution targets, due-date overrides, overdue and due-soon filters, scheduled escalations with preview and history, property teams, additional assignees, staff and vendor access, assignment notifications, workflow labels.
+- **Approvals and the visit**. Cost approval and visit scheduling, independently managed work orders, required property completion fields, versioned procedure checklists with readings, notes, confirmations and photos, step assignments, work completion and staff sign-off.
+- **Assets and preventive work**. Asset inventory and service history, asset-to-work-order links, inspection findings and follow-up work, recurring preventive plans and notices, vendor contacts and insurance records.
+- **Costs and reports**. Labor timer at the property rate, materials and vendor costs, approved estimates versus posted costs, tenant chargeback records, resolution and preventive metrics, and CSV cost and status exports.
+- **Access and communication**. Private staff workspace and scoped locations and roles, invite-based Supabase email or optional Google sign-in, responsive pages, expiring customer links, activity logs, private attachments, record-level access, Resend email, consent-based two-way Twilio SMS with delivery status and STOP/START, optional forwarding to a business phone, mapped CSV previews and exports, and local provider simulation.
