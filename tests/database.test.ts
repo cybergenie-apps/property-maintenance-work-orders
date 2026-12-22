@@ -10,7 +10,7 @@ import type { AppRecord, Charge } from "../lib/model";
 loadEnvFile(".env.local");
 assert.equal(integrationsMode(),"demo","Tests require a loopback database with synthetic data.");
 const fixture = JSON.parse(readFileSync("artifacts/demo.json","utf8")) as {
-  ids:Record<string,string>;ownerEmail:string;guestEmail:string;scopedEmail:string;password:string;
+  ids:Record<string,string>;ownerEmail:string;guestEmail:string;scopedEmail:string;managerEmail:string;manager:string;password:string;
   unusedAt:string;unusedEnd:string;
 };
 const db = admin();
@@ -18,15 +18,25 @@ const url = publicConfig();
 const newClient = () => createClient(url.url,url.key,{auth:{persistSession:false,autoRefreshToken:false}});
 const guest = newClient();
 const staff = newClient();
+const manager = newClient();
 const anon = newClient();
 const auth = await guest.auth.signInWithPassword({email:fixture.guestEmail,password:fixture.password});
 assert.equal(auth.error,null,"A synthetic customer can use Supabase Auth.");
 assert.equal((await staff.auth.signInWithPassword({email:fixture.scopedEmail,password:fixture.password})).error,null);
+assert.equal((await manager.auth.signInWithPassword({email:fixture.managerEmail,password:fixture.password})).error,null);
 assert.deepEqual(must(await guest.from("app_records").select("id")),[],"Customers use the filtered API, not raw sensitive records.");
 assert.deepEqual(must(await staff.from("app_records").select("id").eq("id",fixture.ids.remote)),[]);
+assert.deepEqual(must(await manager.from("app_records").select("id").eq("id",fixture.ids.remote)),[]);
+assert.deepEqual(must(await manager.from("app_records").select("id").eq("id",fixture.ids.site)),[{id:fixture.ids.site}]);
 assert.ok((await anon.from("app_records").select("id")).error,"Anonymous callers cannot read application records.");
 const unauthorized = await guest.rpc("app_save_record",{p_actor:null,p_row:{id:randomUUID(),kind:"job",title:"Guest write",status:"new"}});
 assert.ok(unauthorized.error,"Authenticated customers cannot directly invoke privileged mutation.");
+const remoteRecord=first(must(await db.from("app_records").select("*").eq("id",fixture.ids.remote).single())) as AppRecord;
+const remoteChange=await db.rpc("app_write_record",{p_actor:fixture.manager,p_role:"manager",p_location:fixture.ids.site,
+  p_row:{...remoteRecord,title:"Wrong location"}});
+assert.match(remoteChange.error?.message??"",/ACCESS:/);
+assert.ok((await manager.rpc("app_write_record",{p_actor:fixture.manager,p_role:"manager",p_location:fixture.ids.site,
+  p_row:remoteRecord})).error,"Authenticated accounts cannot invoke privileged mutation directly.");
 console.log("✓ Migrations, authentication, row access, and restricted RPCs");
 
 {

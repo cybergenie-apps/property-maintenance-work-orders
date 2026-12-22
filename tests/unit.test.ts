@@ -3,12 +3,30 @@ import { deadlineStatus } from "../lib/deadlines";
 import assert from "node:assert/strict";
 import test from "node:test";
 import { definition } from "../lib/definition";
-import type { AppDefinition, Entity } from "../lib/model";
+import { canView, type AppDefinition, type AppRecord, type Entity, type Profile } from "../lib/model";
 import { allowedPayments } from "../lib/payment-rules";
 import { csvCell, readCsv } from "../lib/csv";
 import { e164, localInput, moneyCents, normalizeDraft, toInstant, totalAmount } from "../lib/validation";
 
 const app:AppDefinition = definition;
+test("property-scoped operators can read their own property and its records only", () => {
+  const manager:Profile={id:"manager",name:"Manager",role:"manager",location_id:"property-a",customer_id:null,active:true};
+  const record:AppRecord={id:"work",kind:"ticket",title:"Work",status:"new",data:{},location_id:"property-a",
+    customer_id:null,parent_id:null,assignee_id:null,starts_at:null,ends_at:null,hold_until:null,amount_cents:0,version:1,
+    created_at:"2026-12-01T00:00:00Z",updated_at:"2026-12-01T00:00:00Z"};
+  const remote={...record,location_id:"property-b"};
+  const property={...record,id:"property-a",kind:"location",location_id:null};
+  for(const role of ["manager","staff"] as const) {
+    const scoped={...manager,role};
+    assert.equal(canView(scoped,record),true);
+    assert.equal(canView(scoped,property),true);
+    assert.equal(canView(scoped,remote),false);
+    assert.equal(canView(scoped,{...record,location_id:null}),false);
+  }
+  assert.equal(canView({...manager,location_id:null},remote),true);
+  assert.equal(canView({...manager,role:"owner"},remote),true);
+  assert.equal(canView({...manager,active:false},record),false);
+});
 test("vertical forms and transitions only reference supported business records", () => {
   const kinds = new Set(app.entities.map(({key})=>key));
   assert.equal(kinds.size,app.entities.length);

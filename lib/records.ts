@@ -5,7 +5,7 @@ import { randomUUID } from "node:crypto";
 import { definition as appDefinition } from "./definition";
 import { admin, first, must, type AdminClient } from "./database";
 import type { AppDefinition, AppRecord, Entity, FieldValue, Profile, RecordData, RecordDraft } from "./model";
-import { allowedStates, canView, closedStates, isOperator, numberValue, stringValue, valueArray } from "./model";
+import { allowedStates, canView, closedStates, isOperator, numberValue, operatorLocation, stringValue, valueArray } from "./model";
 import { AppError, assertZone, fieldToDraft, normalizeDraft, parse, totalAmount, uuid } from "./validation";
 
 export const definition: AppDefinition = appDefinition;
@@ -24,7 +24,7 @@ export async function recordById(db: AdminClient, id: string) {
 }
 
 export function assertReader(profile: Profile, record: AppRecord) {
-  if (!canView(profile,record) && !(profile.role === "staff" && profile.location_id === record.id && record.kind === "location")) {
+  if (!canView(profile,record)) {
     throw new AppError("This record could not be found.",404,"NOT_FOUND");
   }
 }
@@ -148,7 +148,10 @@ export async function prepareRecord(
     if (subscription?.length) throw new AppError("Use the subscription controls for a Stripe-managed membership.",409,"PAYMENT");
   }
   const input: RecordDraft = { ...draft, data: { ...draft.data } };
-  const profileLocation = profile?.role === "staff" && profile.location_id;
+  const profileLocation = profile && operatorLocation(profile);
+  if (profileLocation && entity.key === "location" && previous?.id !== profileLocation) {
+    throw new AppError("Choose your assigned location.",403,"ACCESS");
+  }
   if (profileLocation && !previous && entity.fields.some((field) => field.key === "location") && !input.data?.location) {
     input.data = {...input.data, location:profileLocation};
   }
@@ -162,7 +165,8 @@ export async function prepareRecord(
     typeof value === "string" ? [value] : valueArray(value)));
   for (const link of references.values()) {
     if (link.status === "archived" && !previousRefIds.has(link.id)) throw new AppError("A selected item is archived.");
-    if (profileLocation && link.location_id && link.location_id !== profileLocation) {
+    if (profileLocation && (link.kind === "location" ? link.id !== profileLocation :
+      link.location_id && link.location_id !== profileLocation)) {
       throw new AppError("Choose records at your assigned location.",403,"ACCESS");
     }
   }
@@ -171,10 +175,11 @@ export async function prepareRecord(
   const occurrence = reserve?.occurrence ? references.get(stringValue(data[reserve.occurrence])) : undefined;
   const parentId = entity.parent ? referenceId(data[entity.parent]) : null;
   const parent = parentId ? references.get(parentId) : undefined;
-  const location = occurrence?.location_id ?? referenceId(data.location) ?? parent?.location_id ??
-    (profileLocation || null);
+  const location = entity.key === "location" ? previous?.location_id ?? null :
+    occurrence?.location_id ?? referenceId(data.location) ?? parent?.location_id ??
+    profileLocation ?? (entity.key === "customer" ? previous?.location_id ?? null : null);
   const customer = referenceId(data.customer) ?? parent?.customer_id ?? (entity.key === "customer" ? null : previous?.customer_id ?? null);
-  if (profileLocation && location !== profileLocation && previous?.id !== profileLocation) {
+  if (profileLocation && entity.key !== "location" && location !== profileLocation) {
     throw new AppError("Choose your assigned location.",403,"ACCESS");
   }
   if (location && entity.fields.some((field) => field.key === "location")) {
@@ -367,9 +372,10 @@ export async function prepareRecord(
 }
 
 export async function writePrepared(db: AdminClient, prepared: Prepared, profile?: Profile, event: RecordData = {}) {
-  return first(must(await db.rpc("app_save_record",{
+  return first(must(await db.rpc("app_write_record",{
     p_actor:profile?.id ?? null,p_row:prepared.row,p_resources:prepared.resources,
     p_quantity:prepared.quantity,p_credit:prepared.credit,p_event:event,
+    p_role:profile?.role??null,p_location:profile?.location_id??null,
   })) as AppRecord | AppRecord[]);
 }
 
@@ -393,11 +399,12 @@ export async function listWorkspace(profile: Profile) {
     if (!profile.customer_id) return [];
     query = query.or("customer_id.eq." + profile.customer_id + ",id.eq." + profile.customer_id);
   }
-  if (profile.role === "staff" && profile.location_id) {
-    query = query.or("location_id.eq." + profile.location_id + ",id.eq." + profile.location_id);
+  const scope = operatorLocation(profile);
+  if (scope) {
+    query = query.or("location_id.eq." + scope + ",id.eq." + scope);
   }
   const rows = must(await query) as AppRecord[];
-  return rows.map((row) => visibleRecord(profile,row));
+  return rows.filter(row=>canView(profile,row)).map((row) => visibleRecord(profile,row));
 }
 
 export function visibleRecord(profile: Profile,row:AppRecord):AppRecord {

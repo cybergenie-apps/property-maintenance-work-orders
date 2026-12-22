@@ -1,5 +1,5 @@
 import { admin,must } from "./database";
-import { numberValue,stringValue,type AppRecord,type Profile } from "./model";
+import { numberValue,operatorLocation,stringValue,type AppRecord,type Profile } from "./model";
 import { assertOperator,assertReader,recordById } from "./records";
 import { AppError } from "./validation";
 
@@ -17,7 +17,7 @@ export async function tenantAccount(profile:Profile,id:string) {
   if(!["unit","customer"].includes(selected.kind))throw new AppError("Choose a tenant or suite.",404);
   if(selected.kind==="unit")assertReader(profile,selected);
   const byUnit=selected.kind==="unit";
-  const scope=profile.role==="staff"?profile.location_id:null;
+  const scope=operatorLocation(profile);
   let occupancyQuery=db.from("app_records").select("*").eq("kind","occupancy").order("data->>move_in",{ascending:false}).order("id");
   let workQuery=db.from("app_records").select("*").in("kind",["request","ticket"]).order("created_at",{ascending:false}).order("id");
   occupancyQuery=occupancyQuery.eq(byUnit?"parent_id":"customer_id",id);

@@ -15,6 +15,7 @@ const vendorEmail = "vendor@example.test";
 const guestEmail = "member@example.test";
 const otherEmail = "other-member@example.test";
 const scopedEmail = "staff@example.test";
+const managerEmail = "manager@example.test";
 const when = (days:number,hours=17) => {
   const day = new Date();
   day.setUTCDate(day.getUTCDate()+days);
@@ -57,6 +58,7 @@ const other = await add("other","customer","Rowan Ellis","active",{email:otherEm
 const owner = await login(ownerEmail,"Riley Chen","owner");
 const vendor = await login(vendorEmail,"Sam Rivera","vendor");
 const staff = await login(scopedEmail,"Alex Porter","staff",undefined,site.id);
+const manager = await login(managerEmail,"Jordan Lee","manager",undefined,site.id);
 const memberUser = await login(guestEmail,"Avery Morgan","customer",member.id);
 const otherUser = await login(otherEmail,"Rowan Ellis","customer",other.id);
 const base = {customer:member.id,location:site.id};
@@ -131,6 +133,6 @@ if (definition.slug === "studio-booking") {
   await add("otherRecord","enrollment","Existing Evening Flow enrollment","reserved",{customer:other.id,location:site.id,session:ids.offer,amount:"0"});
 }
 mkdirSync("artifacts",{recursive:true});
-writeFileSync("artifacts/demo.json", JSON.stringify({ids,owner,vendor,staff,memberUser,otherUser,ownerEmail,vendorEmail,scopedEmail,
+writeFileSync("artifacts/demo.json", JSON.stringify({ids,owner,vendor,staff,manager,memberUser,otherUser,ownerEmail,vendorEmail,scopedEmail,managerEmail,
   guestEmail,otherEmail,password,unusedAt:when(12),unusedEnd:when(12,20)},null,2)+"\n");
-console.log("Seeded " + definition.title + " with " + Object.keys(ids).length + " synthetic records and five local accounts.");
+console.log("Seeded " + definition.title + " with " + Object.keys(ids).length + " synthetic records and six local accounts.");

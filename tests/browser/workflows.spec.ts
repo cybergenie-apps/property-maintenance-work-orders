@@ -6,7 +6,7 @@ import type { AppRecord } from "../../lib/model";
 import { localInput } from "../../lib/validation";
 
 const fixture = JSON.parse(readFileSync("artifacts/demo.json","utf8")) as {
-  ids:Record<string,string>;vendor:string;ownerEmail:string;vendorEmail:string;guestEmail:string;
+  ids:Record<string,string>;vendor:string;ownerEmail:string;vendorEmail:string;guestEmail:string;managerEmail:string;
   otherEmail:string;password:string;unusedAt:string;unusedEnd:string;
 };
 const zone = "America/Los_Angeles";
@@ -109,6 +109,29 @@ test("basic CSV preview, repeatable imports, and export through operator API",as
   const result = await page.request.get("/api/export?kind=customer");
   expect(result.ok()).toBeTruthy();
   expect(await result.text()).toContain("Import QA Contact");
+});
+
+test("property managers can operate only within their assigned location",async ({page})=>{
+  await signIn(page,fixture.managerEmail);
+  const workspace=await page.request.get("/api/workspace");
+  expect(workspace.ok()).toBeTruthy();
+  const {records}=await workspace.json() as {records:AppRecord[]};
+  expect(records.some(row=>row.id===fixture.ids.site)).toBeTruthy();
+  expect(records.some(row=>row.id===fixture.ids.remote)).toBeFalsy();
+  expect((await page.request.get("/api/record?id="+fixture.ids.remote)).status()).toBe(404);
+  const local=records.find(row=>row.id===fixture.ids.site)!;
+  expect((await page.request.post("/api/record",{data:{id:local.id,kind:local.kind,title:local.title,version:local.version}})).ok()).toBeTruthy();
+  const exported=await page.request.get("/api/export?kind=location");
+  expect(exported.ok()).toBeTruthy();
+  expect(await exported.text()).not.toContain("North location");
+  const range=new URLSearchParams({from:"2026-01-01",through:"2026-01-31",location:fixture.ids.remote});
+  expect((await page.request.get("/api/business-report?"+range)).status()).toBe(403);
+  await page.getByRole("button",{name:"Team access",exact:true}).click();
+  await expect(page.locator('select[name="role"] option')).toHaveText(["Staff","Vendor"]);
+  await expect(page.locator('select[name="location"]')).toHaveValue(fixture.ids.site);
+  const invitation={name:"Synthetic colleague",email:uniqueEmail("manager"),role:"staff"};
+  expect((await page.request.post("/api/team",{data:{...invitation,location:fixture.ids.remote}})).status()).toBe(403);
+  expect((await page.request.post("/api/team",{data:{...invitation,location:fixture.ids.site}})).status()).toBe(409);
 });
 
 testWithGuest("category workflow from public form to a persisted outcome",async ({page,guest}) => {

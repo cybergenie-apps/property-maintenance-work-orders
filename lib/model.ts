@@ -224,6 +224,10 @@ export function isOperator(profile: Profile) {
   return operatorRoles.has(profile.role);
 }
 
+export function operatorLocation(profile: Profile) {
+  return profile.role === "manager" || profile.role === "staff" ? profile.location_id : null;
+}
+
 export function stringValue(input: unknown) {
   return typeof input === "string" ? input : "";
 }
@@ -244,8 +248,11 @@ export function allowedStates(entity: Entity, status: string): readonly string[]
 }
 
 export function canView(profile: Profile, record: AppRecord) {
-  if (profile.role === "owner" || profile.role === "manager") return true;
-  if (profile.role === "staff") return !profile.location_id || profile.location_id === record.location_id;
+  if (!profile.active) return false;
+  if (isOperator(profile)) {
+    const scope = operatorLocation(profile);
+    return !scope || scope === record.location_id || (record.kind === "location" && scope === record.id);
+  }
   if (profile.role === "vendor") return (!profile.location_id||profile.location_id===record.location_id) &&
     (record.assignee_id === profile.id || record.kind==="ticket" && valueArray(record.data.helper_ids).includes(profile.id));
   return !!profile.customer_id && (record.id === profile.customer_id || record.customer_id === profile.customer_id);

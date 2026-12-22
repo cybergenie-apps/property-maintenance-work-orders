@@ -3,7 +3,7 @@ import { contactPreference,scheduleMaintenanceReminders } from "./maintenance-no
 import { createHash, randomUUID } from "node:crypto";
 import { admin, first, integrationsMode, must } from "./database";
 import type { AppRecord, Charge, EventRow, FileRow, MessageRow, Profile, RecordDraft } from "./model";
-import { canView, isOperator, stringValue } from "./model";
+import { canView, isOperator, operatorLocation, stringValue } from "./model";
 import { createPortalLink, portalRecord, portalView } from "./intake";
 import { assertManager, assertOperator, assertReader, copiedValue, definition, entityFor, prepareRecord, recordById, writePrepared } from "./records";
 import { AppError, draftSchema, fieldToDraft, parse } from "./validation";
@@ -39,8 +39,10 @@ export async function recordDetails(profile:Profile,id:string) {
 export async function teamDirectory(profile:Profile) {
   if (!isOperator(profile)) return [];
   const db = admin();
-  return must(await db.from("app_profiles").select("id,name,role,active,location_id").neq("role","customer")
-    .eq("active",true).order("name").limit(300)) as Profile[];
+  let query=db.from("app_profiles").select("id,name,role,active,location_id").neq("role","customer").eq("active",true);
+  const scope=operatorLocation(profile);
+  if(scope)query=query.or("location_id.is.null,location_id.eq."+scope);
+  return must(await query.order("name").limit(300)) as Profile[];
 }
 
 export async function inviteTeam(
@@ -48,6 +50,10 @@ export async function inviteTeam(
 ) {
   assertManager(profile);
   if (profile.role !== "owner" && input.role === "manager") throw new AppError("Only an owner can invite a manager.",403);
+  const scope=operatorLocation(profile);
+  if(scope && (input.location!==scope || !["staff","vendor"].includes(input.role))) {
+    throw new AppError("Invite staff or vendors to your assigned location.",403,"ACCESS");
+  }
   if (integrationsMode() !== "live") throw new AppError("Team invitations use your configured Supabase mail setup.",409);
   const db = admin();
   if (input.location && (await recordById(db,input.location)).kind !== "location") throw new AppError("Choose a valid location.");
@@ -123,11 +129,12 @@ export async function exportRecords(kind:string,profile:Profile) {
   const lines = [["title","status",...columns].map(csvCell).join(",")];
   for (let index=0;index<10000;index+=500) {
     let query = db.from("app_records").select("*").eq("kind",kind).order("id").range(index,index+499);
-    if (profile.role === "staff" && profile.location_id) {
-      query = query.or("location_id.eq."+profile.location_id+",id.eq."+profile.location_id);
+    const scope=operatorLocation(profile);
+    if (scope) {
+      query = query.or("location_id.eq."+scope+",id.eq."+scope);
     }
     const records = must(await query) as AppRecord[];
-    for (const row of records.filter((record) => canView(profile,record) || record.id === profile.location_id)) {
+    for (const row of records.filter((record) => canView(profile,record))) {
       lines.push([row.title,row.status,...entity.fields.map((field) => fieldToDraft(field,row.data[field.key]))].map(csvCell).join(","));
     }
     if (records.length < 500) break;
@@ -151,7 +158,7 @@ export async function importRecords(kind:string,source:string,preview:boolean,pr
         const value = raw.startsWith("'") && /^[=+\-@]/.test(raw.slice(1)) ? raw.slice(1) : raw;
         data[field.key] = field.type === "lines" || field.type === "references" || field.type==="people" ? JSON.parse(value) as unknown : value;
       }
-      const key = stableUuid("import:"+definition.slug+":"+kind+":"+(profile.location_id ?? "*")+":"+(row.import_key || JSON.stringify(row)));
+      const key = stableUuid("import:"+definition.slug+":"+kind+":"+(operatorLocation(profile) ?? "*")+":"+(row.import_key || JSON.stringify(row)));
       const exists = must(await db.from("app_records").select("id").eq("id",key).maybeSingle());
       if (exists) {
         outcome.push({row:index+2,title:row.title,status:"already imported"});

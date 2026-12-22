@@ -3,7 +3,7 @@
 import { useState, type FormEvent } from "react";
 import { definition } from "@/lib/definition";
 import type { AppDefinition, AppRecord, Profile } from "@/lib/model";
-import { closedStates, isOperator, labelFor, numberValue, stringValue } from "@/lib/model";
+import { closedStates, isOperator, labelFor, numberValue, operatorLocation, stringValue } from "@/lib/model";
 import { displayDate, Failure, Glyph, messageOf, Money, requestJson, Status } from "./ui";
 
 const app:AppDefinition = definition;
@@ -158,6 +158,7 @@ export function Team({team,records,profile,mode,refresh}:{team:Profile[];records
   const [error,setError] = useState("");
   const [sent,setSent] = useState(false);
   const [role,setRole] = useState("staff");
+  const scope=operatorLocation(profile);
   async function submit(event:FormEvent<HTMLFormElement>) {
     event.preventDefault();setBusy(true);setError("");setSent(false);
     const form = new FormData(event.currentTarget);
@@ -186,12 +187,12 @@ export function Team({team,records,profile,mode,refresh}:{team:Profile[];records
           <label className="field"><span>Email</span><input type="email" name="email" required/></label>
           <label className="field"><span>Role</span><select name="role" value={role} onChange={(event)=>setRole(event.target.value)}>
             {profile.role==="owner"?<option value="manager">Manager</option>:null}
-            <option value="staff">Staff</option><option value="vendor">Vendor</option><option value="customer">Customer</option>
+            <option value="staff">Staff</option><option value="vendor">Vendor</option>{!scope?<option value="customer">Customer</option>:null}
           </select></label>
           {role==="customer"?<label className="field"><span>Customer record</span><select name="customer" required>
             <option value="">Choose a customer</option>{records.filter((row)=>row.kind==="customer").map((row)=><option key={row.id} value={row.id}>{row.title}</option>)}
-          </select></label>:<label className="field"><span>Location access</span><select name="location">
-            <option value="">All locations</option>{records.filter((row)=>row.kind==="location").map((row)=><option key={row.id} value={row.id}>{row.title}</option>)}
+          </select></label>:<label className="field"><span>Location access</span><select name="location" defaultValue={scope??""} required={!!scope}>
+            {!scope?<option value="">All locations</option>:null}{records.filter((row)=>row.kind==="location"&&(!scope||row.id===scope)).map((row)=><option key={row.id} value={row.id}>{row.title}</option>)}
           </select></label>}
         </div>
         <button className="button primary" disabled={busy||mode!=="live"} type="submit">Send invitation</button>
