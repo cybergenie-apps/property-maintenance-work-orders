@@ -8,6 +8,7 @@ import "./globals.css";
 export const metadata:Metadata = {
   title:definition.title + " | Cyber Genie",
   description:definition.summary,
+  robots:{index:false,follow:false},
   icons:{icon:"/cyber-genie.png"},
 };
 

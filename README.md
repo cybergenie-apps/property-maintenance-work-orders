@@ -2,7 +2,7 @@
 
 Tenant Maintenance is for small property managers running executive suites, residential units or mixed portfolios. Collect tenant repair requests and photos, triage and split work orders, approve costs, dispatch staff and vendors, and track service targets, inspections, preventive work, assets and labor. It can cover the maintenance workflow teams buy Property Meld or Building Engines Prism for.
 
-[Features and screenshots](docs/FEATURES.md) · [Compare alternatives](docs/COMPARISON.md) · [Setup](docs/DEPLOY.md) · [Contribute](CONTRIBUTING.md) · [Elastic License 2.0](LICENSE)
+[Product overview](https://getcybergenie.com/systems/tenant-maintenance/) · [Features and screenshots](docs/FEATURES.md) · [Compare alternatives](docs/COMPARISON.md) · [Setup](docs/DEPLOY.md) · [Contribute](CONTRIBUTING.md) · [Elastic License 2.0](LICENSE)
 
 ## Set up with a coding agent
 
@@ -48,4 +48,4 @@ The hosted setup uses Vercel and Supabase. The documented email setup uses Resen
 
 ## Managed software by Cyber Genie
 
-Visit [Cyber Genie](https://getcybergenie.com/) for managed small business software and custom builds.
+Visit [Tenant Maintenance by Cyber Genie](https://getcybergenie.com/systems/tenant-maintenance/) to learn about the managed maintenance system.

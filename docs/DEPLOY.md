@@ -19,6 +19,8 @@ The demo uses a local mail viewer, local database, synthetic accounts, and simul
 
 Use this path when you want an online installation. Set up the cloud accounts, configure the app, then verify the workflow with test data before enabling live integrations.
 
+Installation pages are intended for tenants and invited staff. They carry a `noindex` directive, and the app does not publish a sitemap of operational URLs. The [public product overview](https://getcybergenie.com/systems/tenant-maintenance/) and the repository README provide software discovery. An installation with a separate public marketing purpose needs its own approved indexing and canonical URL policy. [Search indexing guidance](https://developers.google.com/search/docs/crawling-indexing/block-indexing).
+
 ### Accounts for a hosted installation
 
 Set up Supabase and Vercel first. The owner setup sends an invitation through Supabase Auth. This guide uses Resend SMTP for that email and for later invitations and sign-in links. The separate Resend API key is for app email, such as updates and reminders.
