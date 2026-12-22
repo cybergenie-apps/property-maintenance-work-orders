@@ -215,12 +215,50 @@ test("delayed customer and assignment notices follow current recipients",async (
   expect((await page.request.post("/api/message",{data:{id:row.id,channel:"email",subject:"Synthetic notice",body:"Synthetic update",link:false}})).ok()).toBeTruthy();
   expect((await page.request.post("/api/record",{data:{id:row.id,kind:row.kind,title:row.title,version:row.version,
     data:{customer:fixture.ids.other,assignee:null}}})).ok()).toBeTruthy();
-  const jobs=must(await db.from("app_messages").select("status,assignment_profile").eq("record_id",row.id));
+  const jobs=must(await db.from("app_messages").select("status,assignment_profile").eq("record_id",row.id))??[];
   expect(jobs).toHaveLength(3); // Status, manual email, assignment.
   expect(jobs.every(job=>job.status==="suppressed")).toBeTruthy();
   expect((await page.request.post("/api/message",{data:{id:row.id,channel:"email",subject:"Current notice",body:"Synthetic update",link:true}})).ok()).toBeTruthy();
   const current=must(await db.from("app_messages").select("status,recipient").eq("record_id",row.id).eq("subject","Current notice").single());
   expect(current).toMatchObject({status:"queued",recipient:fixture.otherEmail});
+});
+
+test("availability errors can be retried without losing the request draft",async ({page})=>{
+  let attempts=0;
+  await page.route("**/api/public",async route=>{
+    if(++attempts===1)await route.fulfill({status:503,json:{error:"Availability could not be loaded."}});
+    else await route.continue();
+  });
+  await page.goto("/request");
+  await expect(page.getByRole("alert")).toBeVisible();
+  await expect(page.getByText("Loading availability…")).toHaveCount(0);
+  await contact(page,"Synthetic requester",uniqueEmail("retry"));
+  await page.getByLabel("What needs attention").fill("Synthetic issue");
+  await page.getByRole("button",{name:"Retry",exact:true}).click();
+  await expect(page.getByRole("radio",{name:/Suite 204/})).toBeVisible();
+  await expect(page.getByLabel("Name",{exact:true})).toHaveValue("Synthetic requester");
+  await expect(page.getByLabel("What needs attention")).toHaveValue("Synthetic issue");
+  await expect(page.getByLabel("What needs attention")).toHaveAttribute("required","");
+});
+
+test("deep links fetch omitted work and sign-out failures permit retry",async ({page})=>{
+  await signIn(page);
+  await page.route("**/api/workspace",async route=>{
+    const response=await route.fetch();
+    const payload=await response.json();
+    await route.fulfill({response,json:{...payload,records:payload.records.filter((row:AppRecord)=>row.id!==fixture.ids.primary)}});
+  });
+  await page.goto("/workspace?record="+fixture.ids.primary);
+  await expect(dialog(page).getByRole("heading",{name:"Suite temperature check"})).toBeVisible();
+  await page.unroute("**/api/workspace");
+  await page.goto("/workspace?record="+randomUUID());
+  await expect(page.getByRole("alert")).toHaveText(/linked record is unavailable/i);
+  await page.route("**/api/auth",route=>route.fulfill({status:503,json:{error:"Synthetic outage"}}),{times:1});
+  await page.getByRole("button",{name:"Sign out"}).click();
+  await expect(page.getByRole("alert")).toHaveText(/could not sign out/i);
+  await page.getByRole("button",{name:"Sign out"}).click();
+  await expect(page).toHaveURL(/\/sign-in/);
+  expect((await page.request.get("/api/workspace")).status()).toBe(401);
 });
 
 testWithGuest("category workflow from public form to a persisted outcome",async ({page,guest}) => {

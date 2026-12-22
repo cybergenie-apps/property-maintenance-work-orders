@@ -18,7 +18,7 @@ export function MaintenancePreferences({token,record,reload}:{
     event.preventDefault();const form=new FormData(event.currentTarget);
     void submit({rating:Number(form.get("rating")),feedback:form.get("feedback")});
   }
-  return <section className="panel feed-panel panel-gap"><h2>Visit preferences</h2>
+  return <section className="panel pad feed-panel panel-gap"><h2>Visit preferences</h2>
     {error?<Failure>{error}</Failure>:null}{notice?<p role="status" className="notice">{notice}</p>:null}
     {!record.feedbackEligible?<label className="toggle-line">
       <input type="checkbox" checked={record.optionalReminders===true} disabled={busy}

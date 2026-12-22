@@ -430,6 +430,7 @@ export async function listWorkspace(profile: Profile) {
     query = query.or("location_id.eq." + scope + ",id.eq." + scope);
   }
   const rows = must(await query) as AppRecord[];
+  if(scope&&!rows.some(row=>row.id===scope))rows.push(await recordById(db,scope));
   return rows.filter(row=>canView(profile,row)).map((row) => visibleRecord(profile,row));
 }
 

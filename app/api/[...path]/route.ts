@@ -88,7 +88,8 @@ async function doAuth(input:unknown) {
   }),input);
   const supabase = await authClient();
   if (next.command === "logout") {
-    await supabase.auth.signOut({scope:"local"});
+    const result=await supabase.auth.signOut({scope:"local"});
+    if(result.error)throw new AppError("Could not sign out. Please try again.",503,"AUTH");
     return appResponse({status:"signed_out"});
   }
   if (next.command === "password") {

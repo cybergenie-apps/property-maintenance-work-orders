@@ -8,7 +8,7 @@ import { useRouter } from "next/navigation";
 import { definition } from "@/lib/definition";
 import type { AppDefinition, Intake, PublicOffer } from "@/lib/model";
 import { stringValue } from "@/lib/model";
-import { defaultValue, displayDate, Failure, FieldInput, Glyph, messageOf, Money, requestJson, sendFile } from "./ui";
+import { ApiError, defaultValue, displayDate, Failure, FieldInput, Glyph, messageOf, Money, requestJson, sendFile } from "./ui";
 
 const app:AppDefinition = definition;
 type CatalogResponse = {
@@ -20,6 +20,8 @@ export function PublicRequest({initialMode,pass,defaultZone}:{initialMode?:strin
   const router = useRouter();
   const [mode,setMode] = useState<Intake>(app.intake.find((item) => item.key === initialMode) ?? app.intake[0]);
   const [catalog,setCatalog] = useState<CatalogResponse|null>(null);
+  const [catalogError,setCatalogError]=useState("");
+  const [catalogAttempt,setCatalogAttempt]=useState(0);
   const [offer,setOffer] = useState("");
   const [name,setName] = useState("");
   const [email,setEmail] = useState("");
@@ -36,9 +38,13 @@ export function PublicRequest({initialMode,pass,defaultZone}:{initialMode?:strin
   useEffect(() => {
     let current = true;
     requestJson<CatalogResponse>("public").then((value) => {if (current) setCatalog(value);})
-      .catch((error) => {if (current) setError(messageOf(error));});
+      .catch((error) => {if (current) setCatalogError(messageOf(error));});
     return () => {current = false;};
-  },[]);
+  },[catalogAttempt]);
+
+  function retryCatalog() {
+    setCatalog(null);setCatalogError("");setCatalogAttempt(value=>value+1);
+  }
 
   const entity = app.entities.find((item) => item.key === mode.kind)!;
   const offers = catalog?.catalog[mode.key] ?? [];
@@ -68,7 +74,12 @@ export function PublicRequest({initialMode,pass,defaultZone}:{initialMode?:strin
         }
       }
       router.push(result.portal);
-    } catch (error) { setError(messageOf(error)); }
+    } catch (error) {
+      setError(messageOf(error));
+      if(error instanceof ApiError&&["STALE","OFFER"].includes(error.code??"")) {
+        setAnswers({});retryCatalog();
+      }
+    }
     finally { setBusy(false); }
   }
 
@@ -90,11 +101,16 @@ export function PublicRequest({initialMode,pass,defaultZone}:{initialMode?:strin
     <form className="panel request-form" onSubmit={submit}>
       {mode.catalog ? <fieldset className="catalog-group">
         <legend>{mode.catalogLabel}</legend>
-        {!catalog ? <p className="muted">Loading availability…</p> : null}
-        {catalog && !offers.length ? <p className="empty-inline">There are no public options available right now.</p> : null}
+        {catalogError ? <><Failure>{catalogError}</Failure><div className="actions">
+          <button type="button" className="button subtle" onClick={retryCatalog}>Retry</button></div></> :
+          !catalog ? <p className="muted" role="status">Loading availability…</p> : null}
+        {catalog && !offers.length ? <><p className="empty-inline">There are no public options available right now.</p>
+          <div className="actions"><button type="button" className="button subtle" onClick={retryCatalog}>Refresh availability</button></div></> : null}
+        {catalog&&offer&&!selected&&offers.length?<p className="notice">Your selected option is no longer available. Choose another.</p>:null}
         {offers.map((item) => <label key={item.id} className={"offer"+(offer === item.id ? " chosen" : "")}>
           <input type="radio" name="offer" value={item.id} checked={offer === item.id} required
-            onChange={() => {setOffer(item.id);setData({});setAnswers({});requestId.current=null;setError("");}}/>
+            onChange={() => {setOffer(item.id);setData(previous=>mode.kind==="request"?{...previous,work_type:""}:{});
+              setAnswers({});requestId.current=null;setError("");}}/>
           <span><strong>{item.title}</strong>
             {item.starts_at ? <small>{displayDate(item.starts_at,stringValue(item.detail.timezone))}</small> : null}
             {item.description ? <small>{item.description}</small> : null}</span>
@@ -113,7 +129,8 @@ export function PublicRequest({initialMode,pass,defaultZone}:{initialMode?:strin
       {fields.length ? <div className="subhead"><h2>Request details</h2></div> : null}
       <div className="form-grid">
         {fields.filter(field=>field.key!=="work_type"||workTypes.length>0).map((field) => <FieldInput key={field.key}
-          field={field.key==="work_type"?{...field,type:"select",choices:workTypes}:field} timezone={timezone}
+          field={field.key==="work_type"?{...field,type:"select",choices:workTypes}:
+            mode.kind==="request"&&field.key==="description"?{...field,required:true}:field} timezone={timezone}
           choices={field.key === "tier"||field.key === "addons" ? optionChoices(field.target ?? "") : undefined}
           value={data[field.key] ?? defaultValue(field)} change={(value) => setData((previous) => ({...previous,[field.key]:value}))}/>)}
         {mode.waitlist ? <label className="toggle-line wide"><input type="checkbox" checked={waitlist}

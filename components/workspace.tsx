@@ -28,6 +28,7 @@ export function Workspace() {
   const [filter,setFilter] = useState("");
   const [nav,setNav] = useState(false);
   const [error,setError] = useState("");
+  const [signingOut,setSigningOut]=useState(false);
   const [editing,setEditing] = useState<Editing|null>(null);
   const [showOlder,setShowOlder] = useState(false);
   const [limit,setLimit] = useState(35);
@@ -35,12 +36,21 @@ export function Workspace() {
 
   useEffect(() => {
     let active = true;
-    requestJson<WorkspaceData>("workspace").then((value) => {
+    requestJson<WorkspaceData>("workspace").then(async (value) => {
       if (!active) return;
       setData(value);
       const target = new URLSearchParams(window.location.search).get("record");
-      const record = value.records.find(({id}) => id === target);
-      if (record) {setScreen(record.kind);setEditing({key:record.id,kind:record.kind,record});}
+      if(!target)return;
+      const record=value.records.find(({id})=>id===target) ??
+        await requestJson<AppRecord>("maintenance/record-link?id="+encodeURIComponent(target)).catch((failure)=>{
+          if(failure instanceof ApiError&&failure.status===401)throw failure;
+          if(active)setError(failure instanceof ApiError&&[400,403,404].includes(failure.status)
+            ?"The linked record is unavailable or you no longer have access.":"Could not open the linked record. Refresh to try again.");
+          return null;
+        });
+      if(!active||!record)return;
+      setData(current=>current&&!current.records.some(row=>row.id===record.id)?{...current,records:[record,...current.records]}:current);
+      setScreen(record.kind);setEditing({key:record.id,kind:record.kind,record});
     }).catch((error) => {
       if (!active) return;
       if (error instanceof ApiError && error.status === 401) router.replace("/sign-in");
@@ -80,8 +90,13 @@ export function Workspace() {
     await refresh().catch((error) => setError(messageOf(error)));
   }
   async function logout() {
-    await requestJson("auth",{command:"logout"}).catch(() => undefined);
-    router.replace("/sign-in");
+    setSigningOut(true);setError("");
+    try {
+      await requestJson("auth",{command:"logout"});
+      setData(null);router.replace("/sign-in");
+    } catch {
+      setNav(false);setError("Could not sign out. Please try again.");
+    } finally {setSigningOut(false);}
   }
 
   if (!data) return <div className="workspace-loading">
@@ -149,7 +164,7 @@ export function Workspace() {
       </nav>
       <div className="sidebar-footer"><span className="person-mark">{profile.name.slice(0,1)}</span>
         <span><strong>{profile.name}</strong><small>{labelFor(profile.role)}</small></span>
-        <button type="button" className="sign-out" onClick={logout}>Sign out</button>
+        <button type="button" className="sign-out" disabled={signingOut} onClick={logout}>{signingOut?"Signing out…":"Sign out"}</button>
       </div>
     </aside>
     <div className="workspace-main">

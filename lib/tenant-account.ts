@@ -1,13 +1,12 @@
 import { admin,must } from "./database";
 import { numberValue,operatorLocation,stringValue,type AppRecord,type Profile } from "./model";
-import { assertOperator,assertReader,recordById } from "./records";
+import { assertOperator,assertReader,recordById,visibleRecord } from "./records";
 import { AppError } from "./validation";
 
 export async function maintenanceRecord(profile:Profile,id:string) {
-  assertOperator(profile);
   const row=await recordById(admin(),id);
   assertReader(profile,row);
-  return row;
+  return visibleRecord(profile,row);
 }
 
 export async function tenantAccount(profile:Profile,id:string) {

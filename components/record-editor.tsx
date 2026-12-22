@@ -188,7 +188,7 @@ export function RecordEditor({entity,record,initial,records,people,profile,zone,
               {choices.filter(item=>item!=="closed"||record?.status==="closed"||entity.key!=="ticket"||!closeoutRequired)
                 .sort((a,b)=>(labels.get(a)?.order??100)-(labels.get(b)?.order??100))
                 .map(item=><option value={item} key={item}>{labels.get(item)?.label||labelFor(item)}</option>)}</select></label>
-            {entity.fields.filter((field)=>!["procedure_results","procedure_owners"].includes(field.key) &&
+            {entity.fields.filter((field)=>!["procedure_results","procedure_owners","approval_limit"].includes(field.key) &&
               (!["require_closeout_signoff","work_types"].includes(field.key)||managesPolicy) &&
               (field.key!=="work_type"||workTypes.length>0) && (operator || ["starts_at","ends_at","resolution"].includes(field.key))).map((field)=><FieldInput key={field.key}
               field={field.key==="work_type"?{...field,type:"select",choices:workTypes}:field} timezone={timeZone}
