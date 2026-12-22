@@ -529,6 +529,35 @@ testWithGuest("property form validates required answers and a stopped timer post
   expect(after.filter(row=>row.kind==="work_cost"&&row.parent_id===fixture.ids.primary&&row.status==="posted")).toHaveLength(1);
 });
 
+testWithGuest("labor settles on assignment loss and the worker can start new work",async ({page,guest})=>{
+  const {admin,must}=await import("../../lib/database");
+  const db=admin();
+  await signIn(page);
+  async function order(title:string,helper=false) {
+    const result=await page.request.post("/api/record",{data:{kind:"ticket",title,status:"new",
+      data:{location:fixture.ids.site,unit:fixture.ids.offer,...(helper?{helpers:[fixture.vendor]}:{assignee:fixture.vendor})}}});
+    expect(result.ok()).toBeTruthy();
+    return await result.json() as AppRecord;
+  }
+  const first=await order("Synthetic assigned labor");
+  const second=await order("Synthetic helper labor",true);
+  await signIn(guest,fixture.vendorEmail);
+  const timer={id:first.id,request:randomUUID(),action:"start"};
+  expect((await guest.request.post("/api/maintenance/clock",{data:timer})).ok()).toBeTruthy();
+  expect((await page.request.post("/api/record",{data:{id:first.id,kind:first.kind,title:first.title,version:first.version,data:{assignee:null}}})).ok()).toBeTruthy();
+  expect((await guest.request.get("/api/record?id="+first.id)).status()).toBe(404);
+  expect((await guest.request.post("/api/maintenance/clock",{data:{...timer,action:"stop"}})).status()).toBe(404);
+  const another={id:second.id,request:randomUUID(),action:"start"};
+  expect((await guest.request.post("/api/maintenance/clock",{data:another})).ok()).toBeTruthy();
+  expect((await page.request.post("/api/record",{data:{id:second.id,kind:second.kind,title:second.title,version:second.version,data:{helpers:[]}}})).ok()).toBeTruthy();
+  const stopped=must(await db.from("app_maintenance_timers").select("stopped_at,cost_id").in("id",[timer.request,another.request]))??[];
+  expect(stopped).toHaveLength(2);
+  expect(stopped.every(item=>item.stopped_at&&item.cost_id)).toBeTruthy();
+  const costs=must(await db.from("app_records").select("id,location_id").in("id",stopped.map(item=>item.cost_id)))??[];
+  expect(costs).toHaveLength(2);
+  expect(costs.every(cost=>cost.location_id===fixture.ids.site)).toBeTruthy();
+});
+
 test("a procedure requires its own photo evidence and preserves the saved template",async ({page})=>{
   await signIn(page);
   const created=await page.request.post("/api/record",{data:{kind:"procedure",title:"Synthetic closer procedure",
