@@ -6,6 +6,7 @@ alter table public.app_portal_links
 update public.app_portal_links set expires_at=least(expires_at,clock_timestamp());
 create index app_portal_record on public.app_portal_links(record_id);
 create index app_portal_customer on public.app_portal_links(customer_id) where bound;
+alter table public.app_maintenance_preferences add column context_valid boolean not null default true;
 
 create function public.app_expire_customer_grants()
 returns trigger language plpgsql set search_path='' as $$
@@ -13,12 +14,15 @@ begin
   if old.customer_id is distinct from new.customer_id or old.location_id is distinct from new.location_id then
     update public.app_portal_links set expires_at=least(expires_at,clock_timestamp())
       where record_id=new.id and expires_at>clock_timestamp();
+    update public.app_maintenance_preferences set context_valid=false where record_id=new.id;
   end if;
   if old.kind='customer' and (old.data->>'email' is distinct from new.data->>'email'
     or old.data->>'phone' is distinct from new.data->>'phone' or old.status is distinct from new.status
     or old.location_id is distinct from new.location_id) then
     update public.app_portal_links set expires_at=least(expires_at,clock_timestamp())
       where bound and customer_id=new.id and expires_at>clock_timestamp();
+    update public.app_maintenance_preferences preferences set context_valid=false
+      from public.app_records item where item.id=preferences.record_id and item.customer_id=new.id;
   end if;
   return new;
 end
@@ -117,6 +121,10 @@ begin
   item:=public.app_resolve_portal(p_hash,p_record,p_version);
   if item.kind not in ('request','ticket') or p_rating is not null and item.status not in ('completed','closed','resolved') then
     raise exception 'STALE: These preferences are no longer available.';
+  end if;
+  if p_enabled is not null or p_rating is not null then
+    update public.app_maintenance_preferences set reminders=false,rating=null,feedback=null,context_valid=true
+      where record_id=item.id and not context_valid;
   end if;
   if p_enabled is not null then
     insert into public.app_maintenance_preferences(record_id,reminders) values(item.id,p_enabled)

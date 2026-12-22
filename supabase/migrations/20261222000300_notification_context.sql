@@ -1,7 +1,8 @@
 alter table public.app_messages
   add column context_customer_id uuid,
   add column context_location_id uuid,
-  add column context_address text;
+  add column context_address text,
+  add column context_invalidated_at timestamptz;
 
 -- Old ordinary notifications have no reliable enqueue-time recipient context.
 update public.app_messages set status='suppressed',leased_at=null
@@ -62,18 +63,21 @@ create function public.app_invalidate_record_notices()
 returns trigger language plpgsql set search_path='' as $$
 begin
   if old.customer_id is distinct from new.customer_id or old.location_id is distinct from new.location_id then
-    update public.app_messages set status='suppressed',leased_at=null
+    update public.app_messages set context_invalidated_at=clock_timestamp(),
+      status=case when status='sending' then status else 'suppressed' end
       where record_id=new.id and status in ('queued','retry','sending') and context_customer_id is not null;
   end if;
   if new.kind='customer' and (old.data->>'email' is distinct from new.data->>'email'
     or old.data->>'phone' is distinct from new.data->>'phone' or old.status is distinct from new.status
     or old.location_id is distinct from new.location_id) then
-    update public.app_messages set status='suppressed',leased_at=null
+    update public.app_messages set context_invalidated_at=clock_timestamp(),
+      status=case when status='sending' then status else 'suppressed' end
       where context_customer_id=new.id and status in ('queued','retry','sending');
   end if;
   if new.kind='ticket' and (old.assignee_id is distinct from new.assignee_id or old.data->'helper_ids' is distinct from new.data->'helper_ids'
     or old.location_id is distinct from new.location_id) then
-    update public.app_messages job set status='suppressed',leased_at=null
+    update public.app_messages job set context_invalidated_at=clock_timestamp(),
+      status=case when job.status='sending' then job.status else 'suppressed' end
       where job.record_id=new.id and job.assignment_profile is not null and job.status in ('queued','retry','sending')
       and (old.location_id is distinct from new.location_id or not coalesce(job.assignment_profile=new.assignee_id
         or new.data->'helper_ids' ? job.assignment_profile::text,false));
@@ -88,7 +92,8 @@ create function public.app_invalidate_profile_notices()
 returns trigger language plpgsql set search_path='' as $$
 begin
   if old.active is distinct from new.active or old.role is distinct from new.role or old.location_id is distinct from new.location_id then
-    update public.app_messages set status='suppressed',leased_at=null
+    update public.app_messages set context_invalidated_at=clock_timestamp(),
+      status=case when status='sending' then status else 'suppressed' end
       where assignment_profile=new.id and status in ('queued','retry','sending');
   end if;
   return new;
@@ -102,7 +107,7 @@ create function public.app_can_deliver_message(p_job uuid,p_attempts integer)
 returns boolean language plpgsql security definer set search_path='' as $$
 declare job public.app_messages; item public.app_records; contact public.app_records; assigned public.app_profiles;
 begin
-  select * into job from public.app_messages where id=p_job and status='sending' and attempts=p_attempts;
+  select * into job from public.app_messages where id=p_job and status='sending' and attempts=p_attempts and context_invalidated_at is null;
   if job.id is null then return false; end if;
   if job.assignment_profile is not null then
     select * into assigned from public.app_profiles where id=job.assignment_profile for share;
@@ -129,7 +134,7 @@ begin
       or job.channel='sms' and (contact.data->>'sms_consent' is distinct from 'true'
         or exists(select 1 from public.app_sms_opt_out where phone=job.recipient and active)) then return false; end if;
   end if;
-  return exists(select 1 from public.app_messages where id=p_job and status='sending' and attempts=p_attempts);
+  return exists(select 1 from public.app_messages where id=p_job and status='sending' and attempts=p_attempts and context_invalidated_at is null);
 end
 $$;
 

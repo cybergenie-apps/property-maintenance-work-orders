@@ -61,8 +61,8 @@ begin
     if exists(select 1 from public.app_maintenance_timers where worker_id=p_actor and stopped_at is null) then
       raise exception 'SCHEDULE: Stop your current timer before starting another.';
     end if;
-    insert into public.app_maintenance_timers(id,ticket_id,worker_id,rate,location_id)
-      values(p_key,p_ticket,p_actor,coalesce((select (data->>'labor_rate')::integer from public.app_records where id=item.location_id),0),item.location_id)
+    insert into public.app_maintenance_timers(id,ticket_id,worker_id,started_at,rate,location_id)
+      values(p_key,p_ticket,p_actor,clock_timestamp(),coalesce((select (data->>'labor_rate')::integer from public.app_records where id=item.location_id),0),item.location_id)
       returning * into timer;
     insert into public.app_events(record_id,actor_id,type,detail) values(item.id,p_actor,'labor_started',jsonb_build_object('timer',timer.id));
   elsif p_action='stop' then

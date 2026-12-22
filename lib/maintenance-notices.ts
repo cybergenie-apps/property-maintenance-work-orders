@@ -7,7 +7,7 @@ import { defaultZone,recordById } from "./records";
 import { AppError,parse } from "./validation";
 
 export async function contactPreference(db:AdminClient,id:string) {
-  return must(await db.from("app_maintenance_preferences").select("reminders,rating").eq("record_id",id).maybeSingle());
+  return must(await db.from("app_maintenance_preferences").select("reminders,rating").eq("record_id",id).eq("context_valid",true).maybeSingle());
 }
 export async function tenantPreferences(input:unknown) {
   const form=parse(z.object({token:z.string().min(32).max(128),enabled:z.boolean().optional(),
