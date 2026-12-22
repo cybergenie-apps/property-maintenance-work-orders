@@ -1,5 +1,7 @@
 alter table public.app_maintenance_timers add column location_id uuid references public.app_records(id);
-update public.app_maintenance_timers timer set location_id=work.location_id
+update public.app_maintenance_timers timer set location_id=case
+    when timer.cost_id is not null then (select cost.location_id from public.app_records cost where cost.id=timer.cost_id)
+    when work.updated_at<=timer.started_at then work.location_id end
   from public.app_records work where work.id=timer.ticket_id;
 
 -- For previously stranded timers the historical loss of access is unknown.
@@ -8,19 +10,19 @@ with stranded as (
   update public.app_maintenance_timers timer set stopped_at=clock_timestamp()
   from public.app_records work,public.app_profiles worker
   where timer.stopped_at is null and work.id=timer.ticket_id and worker.id=timer.worker_id
-    and not public.app_can_operate_record(worker,work)
-  returning timer.*
+    and (not public.app_can_operate_record(worker,work) or work.updated_at>timer.started_at)
+  returning timer.*,worker.name as worker_name
 )
 insert into public.app_events(record_id,type,detail)
-  select ticket_id,'labor_recovery_needed',jsonb_build_object('timer',id,'worker',worker_id,
-    'started_at',started_at,'rate',rate,'message','An earlier access change stranded this timer. Review its captured time before posting any cost.')
+  select ticket_id,'labor_recovery_needed',jsonb_build_object('timer',id,'worker',worker_id,'worker_name',worker_name,
+    'started_at',started_at,'rate',rate,'message','The original property or access boundary of this earlier timer could not be verified. Review its captured time before posting any cost.')
   from stranded;
 
 -- Every caller holds the work order lock. The timer row additionally serializes
 -- retries, and the cost and audit event are committed together with settlement.
 create function public.app_settle_maintenance_timer(p_timer uuid,p_work public.app_records,p_finish timestamptz,p_automatic boolean)
 returns public.app_maintenance_timers language plpgsql set search_path='' as $$
-declare timer public.app_maintenance_timers; cost public.app_records; amount integer; finish timestamptz; actor uuid;
+declare timer public.app_maintenance_timers; cost public.app_records; amount numeric; finish timestamptz; actor uuid;
 begin
   select * into timer from public.app_maintenance_timers where id=p_timer and ticket_id=p_work.id for update;
   if timer.id is null then raise exception 'SCHEDULE: Start a timer before stopping it.'; end if;
@@ -29,7 +31,16 @@ begin
     raise exception 'RELATION: Review the recorded timer property before posting its cost.';
   end if;
   finish:=greatest(p_finish,timer.started_at+interval '1 microsecond');
-  amount:=round(greatest(extract(epoch from (p_finish-timer.started_at)),0)*timer.rate/3600)::integer;
+  amount:=round(greatest(extract(epoch from (p_finish-timer.started_at)),0)*timer.rate/3600);
+  if amount>99999999 then
+    update public.app_maintenance_timers set stopped_at=finish where id=timer.id returning * into timer;
+    insert into public.app_events(record_id,type,detail)
+      values(p_work.id,'labor_recovery_needed',jsonb_build_object('timer',timer.id,'worker',timer.worker_id,
+        'worker_name',(select name from public.app_profiles where id=timer.worker_id),
+        'started_at',timer.started_at,'rate',timer.rate,'stopped_at',finish,
+        'message','Captured labor exceeds the supported cost amount. Review the time and rate before posting a cost.'));
+    return timer;
+  end if;
   actor:=case when p_automatic then null else timer.worker_id end;
   cost:=public.app_save_record(actor,jsonb_build_object(
     'id',gen_random_uuid(),'kind','work_cost','title',left(p_work.title||' · Labor',180),'status','posted',

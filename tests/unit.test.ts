@@ -21,6 +21,7 @@ test("property-scoped operators can read their own property and its records only
     assert.equal(canView(scoped,record),true);
     assert.equal(canView(scoped,property),true);
     assert.equal(canView(scoped,remote),false);
+    assert.equal(canView(scoped,{...record,id:"property-b",kind:"location"}),false);
     assert.equal(canView(scoped,{...record,location_id:null}),false);
   }
   assert.equal(canView({...manager,location_id:null},remote),true);

@@ -5,7 +5,7 @@ import { admin, first, integrationsMode, must } from "./database";
 import type { AppRecord, Charge, EventRow, FileRow, MessageRow, Profile, RecordDraft } from "./model";
 import { canView, isOperator, operatorLocation, stringValue } from "./model";
 import { createPortalLink, portalRecord, portalView, tokenHash } from "./intake";
-import { assertManager, assertOperator, assertReader, copiedValue, definition, entityFor, prepareRecord, recordById, writePrepared } from "./records";
+import { assertManager, assertOperator, assertReader, copiedValue, definition, entityFor, prepareRecord, recordById, validMaintenanceIds, writePrepared } from "./records";
 import { AppError, draftSchema, fieldToDraft, parse } from "./validation";
 import { csvCell, readCsv } from "./csv";
 import { queueMessage, queueUpdate } from "./messages";
@@ -19,20 +19,33 @@ export async function recordDetails(profile:Profile,id:string) {
   const db = admin();
   const row = await recordById(db,id);
   assertReader(profile,row);
+  const contextValid=(await validMaintenanceIds(db,[row.id])).has(row.id);
   const files = must(await db.from("app_files").select("id,filename,mime,created_at,procedure_step")
     .eq("record_id",id).order("created_at",{ascending:false}).limit(30)) as FileRow[];
-  if (profile.role === "customer") return {view:await portalView(db,row),files:[],events:[],messages:[],payments:[]};
+  if (profile.role === "customer") {
+    if(!contextValid)throw new AppError("This record could not be found.",404);
+    const view=await portalView(db,row);
+    const current=await recordById(db,id);
+    assertReader(profile,current);
+    if(current.version!==row.version||!(await validMaintenanceIds(db,[id])).has(id))throw new AppError("Refresh this record.",409,"STALE");
+    return {view,files:[],events:[],messages:[],payments:[]};
+  }
   let eventQuery = db.from("app_events").select("id,actor_id,type,detail,created_at").eq("record_id",id);
   if (profile.role === "vendor") eventQuery = eventQuery.in("type",["created","status_changed","updated"]);
   const events = must(await eventQuery.order("id",{ascending:false}).limit(30)) as EventRow[];
   if (profile.role === "vendor") return {files,events,messages:[],payments:[]};
+  const scope=operatorLocation(profile);
+  const contactAllowed=!scope||!row.customer_id||(
+    must(await db.rpc("app_property_contact_ids",{p_property:scope,p_customers:[row.customer_id]})) as string[]
+  ).includes(row.customer_id);
   const [messageResult,paymentResult,creditResult] = await Promise.all([
-    db.from("app_messages").select("*").eq("record_id",id).order("created_at",{ascending:false}).limit(20),
+    !scope||contextValid&&contactAllowed?db.from("app_messages").select("*").eq("record_id",id).order("created_at",{ascending:false}).limit(20):
+      Promise.resolve({data:[],error:null}),
     db.from("app_payments").select("*").eq("record_id",id).order("created_at",{ascending:false}).limit(20),
     db.from("app_credit_uses").select("pass_id").eq("pass_id",id).eq("cycle",row.data.credit_cycle ?? 0),
   ]);
   const feedback=["request","ticket"].includes(row.kind)?await contactPreference(db,row.id):null;
-  return {files,events,feedback,messages:must(messageResult) as MessageRow[],
+  return {files,events,feedback,contextValid,messages:must(messageResult) as MessageRow[],
     payments:must(paymentResult) as Charge[],creditsUsed:(must(creditResult) as unknown[]).length};
 }
 
@@ -112,9 +125,10 @@ export async function uploadFile(file:File,id:string|undefined,profile:Profile|u
     if(result.error)await db.storage.from("app-files").remove([key]);
     return {id:must(result) as string};
   }
-  const result = await db.from("app_files").insert({record_id:row.id,path:key,filename,mime,procedure_step:procedureKey}).select("id").single();
+  const result=await db.rpc("app_operator_attachment",{p_actor:profile!.id,p_record:row.id,p_version:row.version,
+    p_path:key,p_filename:filename,p_mime:mime,p_step:procedureKey});
   if (result.error) await db.storage.from("app-files").remove([key]);
-  return must(result);
+  return {id:must(result) as string};
 }
 
 export async function fileDownload(profile:Profile,id:string) {
@@ -241,10 +255,10 @@ export async function processScheduledRecords() {
   return {expired:expired.length,maintenanceReminders:await scheduleMaintenanceReminders(),escalations:must(await db.rpc("app_maintenance_run_escalations"))};
 }
 
-export async function publishUpdates(row:AppRecord,previous:AppRecord|undefined) {
+export async function publishUpdates(row:AppRecord,previous:AppRecord|undefined,profile?:Profile) {
   const eventKinds = definition.slug === "tenant-maintenance" ? ["request","ticket"] : ["event","job","reservation","enrollment"];
   if (previous?.status !== row.status && row.customer_id && eventKinds.includes(row.kind)) {
-    try { await queueUpdate(row,"status"); }
+    try { await queueUpdate(row,"status",undefined,profile&&isOperator(profile)?profile:undefined); }
     catch (error) {
       console.warn("Could not queue status notification", {name:error instanceof Error ? error.name : "unknown"});
     }

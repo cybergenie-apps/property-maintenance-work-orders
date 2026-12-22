@@ -16,7 +16,7 @@ import { paymentPurposes, type Profile } from "@/lib/model";
 import { exportRecords, fileDownload, importRecords, inviteTeam, processScheduledRecords, publishUpdates,
   recordDetails, shareRecord, teamDirectory, uploadFile } from "@/lib/operations";
 import { beginCheckout, completeDemoPayment, handleStripeWebhook, manageSubscription, refundPayment } from "@/lib/payments";
-import { assertOperator, defaultZone, listWorkspace, recordById, saveRecord, visibleRecord } from "@/lib/records";
+import { assertOperator, defaultZone, listWorkspace, recordById, saveRecord, scopedTenantChoices, visibleRecord } from "@/lib/records";
 import { AppError, draftSchema, intakeSchema, parse, uuid } from "@/lib/validation";
 
 export const dynamic = "force-dynamic";
@@ -37,8 +37,8 @@ async function handleGet(request:Request, path:string[]) {
       return appResponse({ok:true});
     case "workspace": {
       const profile = await actor();
-      const [records,team] = await Promise.all([listWorkspace(profile),teamDirectory(profile)]);
-      return appResponse({profile,records,team,zone:defaultZone,mode:integrationsMode()});
+      const [records,team,tenantChoices] = await Promise.all([listWorkspace(profile),teamDirectory(profile),scopedTenantChoices(profile)]);
+      return appResponse({profile,records,team,tenantChoices,zone:defaultZone,mode:integrationsMode()});
     }
     case "business-report": return appResponse(await businessReport(await actor(),url.searchParams));
     case "maintenance/account": return appResponse(await tenantAccount(await actor(),parse(uuid,url.searchParams.get("id"))));
@@ -50,7 +50,11 @@ async function handleGet(request:Request, path:string[]) {
       return appResponse(await publicCatalog());
     case "portal": {
       const db = admin();
-      return appResponse(await portalView(db,await portalRecord(db,readToken(url))));
+      const hash=readToken(url);
+      const row=await portalRecord(db,hash);
+      const view=await portalView(db,row);
+      await portalRecord(db,hash,row);
+      return appResponse(view);
     }
     case "record":
       return appResponse(await recordDetails(await actor(),parse(uuid,url.searchParams.get("id"))));
@@ -179,7 +183,7 @@ async function handlePost(request:Request, path:string[]) {
       const body = parse(draftSchema,input);
       const previous = body.id ? await recordById(admin(),body.id) : undefined;
       const row = await saveRecord(body,profile);
-      await publishUpdates(row,previous);
+      await publishUpdates(row,previous,profile);
       return appResponse(visibleRecord(profile,row),body.id ? 200 : 201);
     }
     case "share": {

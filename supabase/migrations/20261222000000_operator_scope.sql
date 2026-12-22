@@ -2,8 +2,7 @@ drop policy staff_records on public.app_records;
 create policy staff_records on public.app_records for select to authenticated using (exists (
   select 1 from public.app_profiles p where p.id=(select auth.uid()) and p.active and (
     p.role='owner' or p.role in ('manager','staff') and (
-      p.location_id is null or p.location_id=app_records.location_id
-      or app_records.kind='location' and p.location_id=app_records.id
+      p.location_id is null or p.location_id=(case when app_records.kind='location' then app_records.id else app_records.location_id end)
     )
   )
 ));
@@ -12,8 +11,7 @@ create function public.app_can_operate_record(p_profile public.app_profiles,p_re
 returns boolean language sql immutable set search_path='' as $$
   select coalesce(p_profile.active and p_record.id is not null and (
     p_profile.role='owner' or p_profile.role in ('manager','staff') and (
-      p_profile.location_id is null or p_profile.location_id=p_record.location_id
-      or p_record.kind='location' and p_profile.location_id=p_record.id
+      p_profile.location_id is null or p_profile.location_id=(case when p_record.kind='location' then p_record.id else p_record.location_id end)
     ) or p_profile.role='vendor' and (
       p_profile.location_id is null or p_profile.location_id=p_record.location_id
     ) and (p_record.assignee_id=p_profile.id or p_record.kind='ticket' and p_record.data->'helper_ids' ? p_profile.id::text)

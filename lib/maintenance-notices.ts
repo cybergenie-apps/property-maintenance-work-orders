@@ -2,8 +2,8 @@ import { z } from "zod";
 import { admin,must,type AdminClient } from "./database";
 import { portalRecord,tokenHash } from "./intake";
 import { queueMessage } from "./messages";
-import { linkedWorkMatches,numberValue,stringValue,type AppRecord,type MessageRow } from "./model";
-import { defaultZone,recordById } from "./records";
+import { linkedWorkMatches,numberValue,stringValue,type AppRecord } from "./model";
+import { defaultZone,recordById,validMaintenanceIds } from "./records";
 import { AppError,parse } from "./validation";
 
 export async function contactPreference(db:AdminClient,id:string) {
@@ -20,17 +20,6 @@ export async function tenantPreferences(input:unknown) {
     p_enabled:form.enabled??null,p_rating:form.rating??null,p_feedback:form.feedback??""}));
   return {message:form.rating?"Feedback recorded.":"Visit reminder preference saved."};
 }
-export async function verifyMaintenanceReminder(db:AdminClient,job:MessageRow) {
-  if(!job.expected_visit || !job.expected_visit_at)return true;
-  const [order,recipient]=await Promise.all([recordById(db,job.expected_visit),recordById(db,job.record_id)]);
-  if(!order.location_id || !recipient.customer_id || !order.starts_at || order.status!=="scheduled" ||
-    Date.parse(order.starts_at)!==Date.parse(job.expected_visit_at) || Date.parse(order.starts_at)<=Date.now() ||
-    !order.data.preventive || !(order.id===recipient.id || linkedWorkMatches(recipient,order)))return false;
-  const [property,contact,preferences]=await Promise.all([
-    recordById(db,order.location_id),recordById(db,recipient.customer_id),contactPreference(db,recipient.id),
-  ]);
-  return numberValue(property.data.preventive_reminder_hours)>0 && contact.data.email===job.recipient && preferences?.reminders===true;
-}
 export async function scheduleMaintenanceReminders() {
   const db=admin();
   const clock=Date.now();
@@ -38,7 +27,9 @@ export async function scheduleMaintenanceReminders() {
     .not("data->>preventive","is",null).gt("starts_at",new Date(clock).toISOString())
     .lte("starts_at",new Date(clock+7*86400000).toISOString()).order("starts_at").limit(100)) as AppRecord[];
   let reminders=0;
+  const valid=await validMaintenanceIds(db,orders.map(order=>order.id));
   for(const order of orders) {
+    if(!valid.has(order.id))continue;
     if(!order.starts_at||!order.location_id||!order.customer_id)continue;
     const property=await recordById(db,order.location_id);
     const hours=numberValue(property.data.preventive_reminder_hours);
@@ -53,9 +44,13 @@ export async function scheduleMaintenanceReminders() {
     if(must(await db.from("app_messages").select("id").eq("dedup_key",key).maybeSingle()))continue;
     const starts=new Intl.DateTimeFormat("en-US",{dateStyle:"full",timeStyle:"short",timeZone:stringValue(property.data.timezone)||defaultZone})
       .format(new Date(order.starts_at));
-    const queued=await queueMessage(parent,{channel:"email",subject:"Upcoming maintenance visit",body:order.title+" is scheduled for "+starts+".",
-      link:true,dedup:key,expectedVisit:order.id,expectedVisitAt:order.starts_at});
-    if(queued.created)reminders++;
+    try {
+      const queued=await queueMessage(parent,{channel:"email",subject:"Upcoming maintenance visit",body:order.title+" is scheduled for "+starts+".",
+        link:true,dedup:key,expectedVisit:order.id,expectedVisitAt:order.starts_at});
+      if(queued.created)reminders++;
+    } catch(error) {
+      if(!(error instanceof AppError)||!["STALE","RELATION","NOT_FOUND"].includes(error.code??""))throw error;
+    }
   }
   return reminders;
 }

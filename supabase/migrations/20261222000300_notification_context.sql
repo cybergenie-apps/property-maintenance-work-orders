@@ -2,7 +2,8 @@ alter table public.app_messages
   add column context_customer_id uuid,
   add column context_location_id uuid,
   add column context_address text,
-  add column context_invalidated_at timestamptz;
+  add column context_invalidated_at timestamptz,
+  add column delivery_authorized_attempt integer;
 
 -- Old ordinary notifications have no reliable enqueue-time recipient context.
 update public.app_messages set status='suppressed',leased_at=null
@@ -34,6 +35,13 @@ begin
   if p_actor is not null and (caller.role not in ('owner','manager','staff') or not public.app_can_operate_record(caller,item)) then
     raise exception 'ACCESS: You do not have access to message this record.';
   end if;
+  if not public.app_valid_maintenance_context(item) then
+    raise exception 'RELATION: Review the linked property and tenant before sending.';
+  end if;
+  if caller.role in ('manager','staff') and caller.location_id is not null and item.customer_id is not null
+    and not item.customer_id=any(public.app_property_contact_ids(caller.location_id,array[item.customer_id])) then
+    raise exception 'ACCESS: Review the tenant association with an installation manager.';
+  end if;
   if p_receipt is not null then perform public.app_resolve_portal(p_receipt,item.id,item.version); end if;
   select * into contact from public.app_records where id=item.customer_id and kind='customer' and status='active' for share;
   if contact.id is null or p_address is distinct from (case when channel='email' then contact.data->>'email' else contact.data->>'phone' end)
@@ -64,21 +72,21 @@ returns trigger language plpgsql set search_path='' as $$
 begin
   if old.customer_id is distinct from new.customer_id or old.location_id is distinct from new.location_id then
     update public.app_messages set context_invalidated_at=clock_timestamp(),
-      status=case when status='sending' then status else 'suppressed' end
-      where record_id=new.id and status in ('queued','retry','sending') and context_customer_id is not null;
+      status=case when status='unconfirmed' or status='sending' and delivery_authorized_attempt=attempts then status else 'suppressed' end
+      where record_id=new.id and status in ('queued','retry','sending','unconfirmed') and context_customer_id is not null;
   end if;
   if new.kind='customer' and (old.data->>'email' is distinct from new.data->>'email'
     or old.data->>'phone' is distinct from new.data->>'phone' or old.status is distinct from new.status
     or old.location_id is distinct from new.location_id) then
     update public.app_messages set context_invalidated_at=clock_timestamp(),
-      status=case when status='sending' then status else 'suppressed' end
-      where context_customer_id=new.id and status in ('queued','retry','sending');
+      status=case when status='unconfirmed' or status='sending' and delivery_authorized_attempt=attempts then status else 'suppressed' end
+      where context_customer_id=new.id and status in ('queued','retry','sending','unconfirmed');
   end if;
   if new.kind='ticket' and (old.assignee_id is distinct from new.assignee_id or old.data->'helper_ids' is distinct from new.data->'helper_ids'
     or old.location_id is distinct from new.location_id) then
     update public.app_messages job set context_invalidated_at=clock_timestamp(),
-      status=case when job.status='sending' then job.status else 'suppressed' end
-      where job.record_id=new.id and job.assignment_profile is not null and job.status in ('queued','retry','sending')
+      status=case when job.status='unconfirmed' or job.status='sending' and job.delivery_authorized_attempt=job.attempts then job.status else 'suppressed' end
+      where job.record_id=new.id and job.assignment_profile is not null and job.status in ('queued','retry','sending','unconfirmed')
       and (old.location_id is distinct from new.location_id or not coalesce(job.assignment_profile=new.assignee_id
         or new.data->'helper_ids' ? job.assignment_profile::text,false));
   end if;
@@ -93,8 +101,8 @@ returns trigger language plpgsql set search_path='' as $$
 begin
   if old.active is distinct from new.active or old.role is distinct from new.role or old.location_id is distinct from new.location_id then
     update public.app_messages set context_invalidated_at=clock_timestamp(),
-      status=case when status='sending' then status else 'suppressed' end
-      where assignment_profile=new.id and status in ('queued','retry','sending');
+      status=case when status='unconfirmed' or status='sending' and delivery_authorized_attempt=attempts then status else 'suppressed' end
+      where assignment_profile=new.id and status in ('queued','retry','sending','unconfirmed');
   end if;
   return new;
 end
@@ -103,17 +111,34 @@ create trigger app_invalidate_profile_notices after update of active,role,locati
   for each row execute function public.app_invalidate_profile_notices();
 
 -- The outbox authorizes each leased attempt against current identity before provider submission.
-create function public.app_can_deliver_message(p_job uuid,p_attempts integer)
+create function public.app_authorize_message(p_job uuid,p_attempts integer,p_reserve_sms boolean default false,p_note text default null)
 returns boolean language plpgsql security definer set search_path='' as $$
 declare job public.app_messages; item public.app_records; contact public.app_records; assigned public.app_profiles;
+  visit public.app_records; property public.app_records; lead_hours integer;
 begin
   select * into job from public.app_messages where id=p_job and status='sending' and attempts=p_attempts and context_invalidated_at is null;
   if job.id is null then return false; end if;
   if job.assignment_profile is not null then
     select * into assigned from public.app_profiles where id=job.assignment_profile for share;
   end if;
+  if job.expected_visit is not null then
+    select * into visit from public.app_records where id=job.expected_visit for share;
+  end if;
   select * into item from public.app_records where id=job.record_id for share;
   if item.id is null then return false; end if;
+  if job.assignment_profile is null and not public.app_valid_maintenance_context(item) then return false; end if;
+  if job.expected_visit is not null or job.expected_visit_at is not null then
+    if visit.id is null or job.expected_visit_at is null or visit.kind<>'ticket' or visit.status<>'scheduled'
+      or visit.starts_at is distinct from job.expected_visit_at or visit.starts_at<=clock_timestamp()
+      or nullif(visit.data->>'preventive','') is null
+      or (visit.id<>item.id and not public.app_work_matches_request(item,visit))
+      or not public.app_valid_maintenance_context(visit) then return false; end if;
+    select * into property from public.app_records where id=visit.location_id and kind='location' for share;
+    lead_hours:=coalesce((property.data->>'preventive_reminder_hours')::integer,0);
+    if lead_hours<=0 or visit.starts_at>clock_timestamp()+make_interval(hours=>lead_hours) then return false; end if;
+    perform record_id from public.app_maintenance_preferences where record_id=item.id and context_valid and reminders for share;
+    if not found then return false; end if;
+  end if;
   if job.assignment_profile is not null then
     if not coalesce(assigned.active and assigned.role<>'customer'
       and (assigned.location_id is null or assigned.location_id=item.location_id)
@@ -134,13 +159,19 @@ begin
       or job.channel='sms' and (contact.data->>'sms_consent' is distinct from 'true'
         or exists(select 1 from public.app_sms_opt_out where phone=job.recipient and active)) then return false; end if;
   end if;
-  return exists(select 1 from public.app_messages where id=p_job and status='sending' and attempts=p_attempts and context_invalidated_at is null);
+  update public.app_messages set delivery_authorized_attempt=p_attempts,
+    status=case when p_reserve_sms and job.channel='sms' then 'unconfirmed' else status end,
+    leased_at=case when p_reserve_sms and job.channel='sms' then null else leased_at end,
+    last_error=case when p_reserve_sms and job.channel='sms' then p_note else last_error end
+    where id=p_job and status='sending' and attempts=p_attempts and context_invalidated_at is null
+      and delivery_authorized_attempt is distinct from p_attempts;
+  return found;
 end
 $$;
 
 revoke all on function public.app_find_intake(uuid,text,text),
   public.app_enqueue_customer_message(uuid,integer,uuid,uuid,text,jsonb,text,timestamptz,uuid,text),
-  public.app_can_deliver_message(uuid,integer),public.app_invalidate_record_notices(),public.app_invalidate_profile_notices() from public,anon,authenticated;
+  public.app_authorize_message(uuid,integer,boolean,text),public.app_invalidate_record_notices(),public.app_invalidate_profile_notices() from public,anon,authenticated;
 grant execute on function public.app_find_intake(uuid,text,text),
   public.app_enqueue_customer_message(uuid,integer,uuid,uuid,text,jsonb,text,timestamptz,uuid,text),
-  public.app_can_deliver_message(uuid,integer) to service_role;
+  public.app_authorize_message(uuid,integer,boolean,text) to service_role;

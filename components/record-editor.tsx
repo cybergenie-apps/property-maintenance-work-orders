@@ -20,11 +20,11 @@ import {
 } from "./ui";
 
 type Props = {
-  entity:Entity;record?:AppRecord;initial?:RecordDraft;records:AppRecord[];people:Profile[];profile:Profile;zone:string;mode:string;
+  entity:Entity;record?:AppRecord;initial?:RecordDraft;records:AppRecord[];people:Profile[];tenantChoices?:{id:string;title:string}[];profile:Profile;zone:string;mode:string;
   onClose:()=>void;onSave:(row:AppRecord)=>Promise<void>;onConvert:(row:AppRecord,action:Conversion)=>void;
   onOpen:(row:AppRecord)=>void;reload:()=>Promise<unknown>;
 };
-type Details = {feedback?:{rating:number|null}|null;files:FileRow[];events:EventRow[];messages:MessageRow[];payments:Charge[];creditsUsed?:number;view?:PortalView};
+type Details = {feedback?:{rating:number|null}|null;contextValid?:boolean;files:FileRow[];events:EventRow[];messages:MessageRow[];payments:Charge[];creditsUsed?:number;view?:PortalView};
 type Checkout = {payment:string;amount:number;mode:"demo" | "stripe";url:string|null};
 
 function beginning(entity:Entity,record?:AppRecord,initial?:RecordDraft) {
@@ -32,7 +32,7 @@ function beginning(entity:Entity,record?:AppRecord,initial?:RecordDraft) {
     ? fieldToDraft(field,record.data[field.key]) : defaultValue(field)])),...initial?.data};
 }
 
-export function RecordEditor({entity,record,initial,records,people,profile,zone,mode,onClose,onSave,onConvert,onOpen,reload}:Props) {
+export function RecordEditor({entity,record,initial,records,people,tenantChoices,profile,zone,mode,onClose,onSave,onConvert,onOpen,reload}:Props) {
   const dialog = useRef<HTMLDialogElement>(null);
   const [tab,setTab] = useState("details");
   const [title,setTitle] = useState(record?.title ?? initial?.title ?? "");
@@ -193,6 +193,7 @@ export function RecordEditor({entity,record,initial,records,people,profile,zone,
               (field.key!=="work_type"||workTypes.length>0) && (operator || ["starts_at","ends_at","resolution"].includes(field.key))).map((field)=><FieldInput key={field.key}
               field={field.key==="work_type"?{...field,type:"select",choices:workTypes}:field} timezone={timeZone}
               value={data[field.key]} records={records} people={people}
+              choices={field.target==="customer"?tenantChoices:undefined}
               change={(value)=>setData((before)=>({...before,[field.key]:value,...(field.key==="location"?{work_type:""}:{})}))}/>)}
             {operator && priced.length && entity.fields.some((field)=>field.key==="line_items") ? <div className="field wide">
               <label htmlFor="price-book-select">Use the price book</label>
@@ -246,7 +247,8 @@ export function RecordEditor({entity,record,initial,records,people,profile,zone,
         {operator && record && ["customer","unit"].includes(record.kind)
           ? <TenantAccount record={record} zone={timeZone} onOpen={onOpen}/> : null}
         {record?.kind==="ticket" && (operator||profile.role==="vendor")?
-          <MaintenanceClock record={record} records={records} zone={timeZone} showCosts={operator} reload={reload}/>:null}
+          <MaintenanceClock record={record} records={records} zone={timeZone} showCosts={operator&&detail?.contextValid===true} reload={reload}/>:null}
+        {operator&&record?.kind==="ticket"&&detail?.contextValid===false?<Failure>Review the linked request, tenant and property before using costs or customer links.</Failure>:null}
         {record && entity.document && operator ? <Link className="button subtle" href={"/workspace/print?id="+id} target="_blank">
           <Glyph name="document" size={16}/> Open {entity.document.toLowerCase()}</Link>:null}
         {record && operator && entity.conversion?.some((item)=>item.when.includes(record.status)) ?
@@ -266,6 +268,8 @@ export function RecordEditor({entity,record,initial,records,people,profile,zone,
             <span className="timeline-mark"/><div><strong>{labelFor(event.type)}</strong>
               <small>{displayDate(event.created_at,zone)}{typeof event.detail.to === "string" ? " · "+labelFor(event.detail.to) : ""}</small>
               {typeof event.detail.message === "string" ? <p>{event.detail.message}</p>:null}
+              {operator&&event.type==="labor_recovery_needed"&&typeof event.detail.started_at==="string"&&typeof event.detail.rate==="number"?
+                <small>Started {displayDate(event.detail.started_at,zone)} · {Money(event.detail.rate)}/hr · {stringValue(event.detail.worker_name)||people.find(person=>person.id===event.detail.worker)?.name||"Former team member"}</small>:null}
             </div>
           </li>)}</ol>:<p className="muted">{detail?"No activity yet.":"Loading activity…"}</p>}
         </section>

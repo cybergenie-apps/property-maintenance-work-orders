@@ -13,6 +13,6 @@ export async function signWorkCloseout(profile:Profile,id:string,version:number)
   if(row.kind!=="ticket"||row.status!=="completed")throw new AppError("Choose completed work to sign off.",409,"SIGNOFF");
   const prepared=await prepareRecord(db,{id,version,kind:"ticket",title:row.title,status:"closed"},row,profile);
   const saved=await writePrepared(db,prepared,profile,{origin:"signed_work_closeout"});
-  await publishUpdates(saved,row);
+  await publishUpdates(saved,row,profile);
   return saved;
 }

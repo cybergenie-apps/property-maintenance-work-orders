@@ -1,4 +1,3 @@
-import { verifyMaintenanceReminder } from "./maintenance-notices";
 import { admin, appOrigin, integrationsMode, must } from "./database";
 import { newToken, tokenHash } from "./intake";
 import type { AppRecord, MessageRow, Profile } from "./model";
@@ -46,7 +45,7 @@ export async function queueMessage(
   return {status:"queued",created:created===true};
 }
 
-export async function queueUpdate(row:AppRecord,reason:string,receipt?:string) {
+export async function queueUpdate(row:AppRecord,reason:string,receipt?:string,profile?:Profile) {
   if (!row.customer_id) return;
   const db = admin();
   const contact = await recordById(db,row.customer_id);
@@ -55,7 +54,7 @@ export async function queueUpdate(row:AppRecord,reason:string,receipt?:string) {
     channel:"email",subject:definition.title + " update",
     body:row.title + " is now " + labelFor(row.status).toLowerCase() + ".",link:true,
     dedup:receipt?"public-intake:"+row.id:"status:"+row.id+":"+row.version+":"+reason,receipt,
-  });
+  },profile);
 }
 
 export async function queueMaintenanceAlert(row:AppRecord) {
@@ -86,10 +85,9 @@ type Delivery = {
   expectedStatus?: "unconfirmed";
 };
 
-async function deliver(job: MessageRow): Promise<Delivery | null> {
+async function deliver(job: MessageRow): Promise<Delivery> {
   const db = admin();
   let text = job.body;
-  if(!await verifyMaintenanceReminder(db,job))return {status:"suppressed",id:null};
   if (job.assignment_version != null) {
     const record = await recordById(db,job.record_id);
     const current=job.assignment_profile ? record.assignee_id===job.assignment_profile ||
@@ -105,14 +103,16 @@ async function deliver(job: MessageRow): Promise<Delivery | null> {
       return {status:"suppressed",id:null};
     }
   }
-  if(!must(await db.rpc("app_can_deliver_message",{p_job:job.id,p_attempts:job.attempts})))return {status:"suppressed",id:null};
   const mode = integrationsMode();
-  if (mode === "demo") return {status:"simulated",id:"local-"+job.id};
+  const authorize=async (reserveSms=false)=>must(await db.rpc("app_authorize_message",{p_job:job.id,p_attempts:job.attempts,
+    p_reserve_sms:reserveSms,p_note:reserveSms?unconfirmedSmsNote:null}))===true;
+  if (mode === "demo") return await authorize()?{status:"simulated",id:"local-"+job.id}:{status:"suppressed",id:null};
   if (mode !== "live") return {status:"suppressed",id:null};
   if (job.channel === "email") {
     const key = process.env.RESEND_API_KEY;
     const from = process.env.RESEND_FROM;
     if (!key || !from) throw new AppError("Configure Resend before sending email.",503,"CONFIG");
+    if(!await authorize())return {status:"suppressed",id:null};
     const response = await fetch("https://api.resend.com/emails",{
       method:"POST",headers:{"Authorization":"Bearer "+key,"Content-Type":"application/json","Idempotency-Key":job.id},
       body:JSON.stringify({from,to:[job.recipient],subject:job.subject,text}),
@@ -123,12 +123,9 @@ async function deliver(job: MessageRow): Promise<Delivery | null> {
     return {status:"sent",id:result.id ?? null};
   }
   const message = prepareTwilioSms(job);
-  // Reserve the provider submission before sending. A network failure can leave
-  // acceptance unknown, and a second submission could send a duplicate text.
-  const reserved = must(await db.from("app_messages").update({
-    status: "unconfirmed", leased_at: null, last_error: unconfirmedSmsNote,
-  }).eq("id", job.id).eq("status", "sending").eq("attempts", job.attempts).select("id").maybeSingle());
-  if (!reserved) return null;
+  // Atomically authorize and reserve the SMS submission. An unknown provider
+  // outcome must not be retried as a second submission.
+  if(!await authorize(true))return {status:"suppressed",id:null};
   return { ...await submitTwilioSms(message), expectedStatus: "unconfirmed" };
 }
 
@@ -140,7 +137,6 @@ export async function processMessages() {
     const retryAt = new Date(Date.now() + 2 ** job.attempts * 60000).toISOString();
     try {
       const delivery = await deliver(job);
-      if (!delivery) return;
       const retry = delivery.status === "retry" && job.attempts < 5;
       must(await db.from("app_messages").update({
         status: delivery.status === "retry" && !retry ? "failed" : delivery.status,

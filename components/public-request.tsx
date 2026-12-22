@@ -35,6 +35,7 @@ export function PublicRequest({initialMode,pass,defaultZone}:{initialMode?:strin
   const [error,setError] = useState("");
   const [savedLink,setSavedLink] = useState("");
   const requestId = useRef<string|null>(null);
+  const catalogGroup=useRef<HTMLFieldSetElement>(null);
   useEffect(() => {
     let current = true;
     requestJson<CatalogResponse>("public").then((value) => {if (current) setCatalog(value);})
@@ -43,6 +44,7 @@ export function PublicRequest({initialMode,pass,defaultZone}:{initialMode?:strin
   },[catalogAttempt]);
 
   function retryCatalog() {
+    catalogGroup.current?.focus();
     setCatalog(null);setCatalogError("");setCatalogAttempt(value=>value+1);
   }
 
@@ -50,6 +52,7 @@ export function PublicRequest({initialMode,pass,defaultZone}:{initialMode?:strin
   const offers = catalog?.catalog[mode.key] ?? [];
   const selected = offers.find((item) => item.id === offer);
   const workTypes=Array.isArray(selected?.detail.work_types)?selected.detail.work_types.filter((item):item is string=>typeof item==="string"):[];
+  const selectedWorkType=workTypes.includes(stringValue(data.work_type))?stringValue(data.work_type):"";
   const timezone = stringValue(selected?.detail.timezone) || defaultZone;
   const questions=savedPropertyForm(selected?.detail.request_schema);
   const fields = entity.fields.filter((field) => mode.fields.includes(field.key));
@@ -60,7 +63,7 @@ export function PublicRequest({initialMode,pass,defaultZone}:{initialMode?:strin
     event.preventDefault();
     setError("");setBusy(true);
     requestId.current ??= crypto.randomUUID();
-    const withDefaults = Object.fromEntries(fields.map((field) => [field.key,data[field.key] ?? defaultValue(field)]));
+    const withDefaults = Object.fromEntries(fields.map((field) => [field.key,field.key==="work_type"?selectedWorkType:data[field.key] ?? defaultValue(field)]));
     try {
       const result = await requestJson<{portal:string}>("intake",{
         requestId:requestId.current,mode:mode.key,offer:offer || undefined,name,email,phone,smsConsent:consent,
@@ -76,8 +79,10 @@ export function PublicRequest({initialMode,pass,defaultZone}:{initialMode?:strin
       router.push(result.portal);
     } catch (error) {
       setError(messageOf(error));
-      if(error instanceof ApiError&&["STALE","OFFER"].includes(error.code??"")) {
-        setAnswers({});retryCatalog();
+      if(error instanceof ApiError&&["STALE","OFFER","WORK_TYPE","RELATION"].includes(error.code??"")) {
+        if(error.code==="WORK_TYPE")setData(previous=>({...previous,work_type:""}));
+        if(error.code==="STALE"||error.code==="OFFER")setAnswers({});
+        retryCatalog();
       }
     }
     finally { setBusy(false); }
@@ -99,13 +104,13 @@ export function PublicRequest({initialMode,pass,defaultZone}:{initialMode?:strin
       {savedLink ? <Link className="button primary" href={savedLink}>Open saved request</Link> : null}
     </div>
     <form className="panel request-form" onSubmit={submit}>
-      {mode.catalog ? <fieldset className="catalog-group">
+      {mode.catalog ? <fieldset className="catalog-group" ref={catalogGroup} tabIndex={-1}>
         <legend>{mode.catalogLabel}</legend>
-        {catalogError ? <><Failure>{catalogError}</Failure><div className="actions">
+        {catalogError ? <><Failure>{catalogError}</Failure><div>
           <button type="button" className="button subtle" onClick={retryCatalog}>Retry</button></div></> :
           !catalog ? <p className="muted" role="status">Loading availability…</p> : null}
         {catalog && !offers.length ? <><p className="empty-inline">There are no public options available right now.</p>
-          <div className="actions"><button type="button" className="button subtle" onClick={retryCatalog}>Refresh availability</button></div></> : null}
+          <div><button type="button" className="button subtle" onClick={retryCatalog}>Refresh availability</button></div></> : null}
         {catalog&&offer&&!selected&&offers.length?<p className="notice">Your selected option is no longer available. Choose another.</p>:null}
         {offers.map((item) => <label key={item.id} className={"offer"+(offer === item.id ? " chosen" : "")}>
           <input type="radio" name="offer" value={item.id} checked={offer === item.id} required
@@ -132,7 +137,7 @@ export function PublicRequest({initialMode,pass,defaultZone}:{initialMode?:strin
           field={field.key==="work_type"?{...field,type:"select",choices:workTypes}:
             mode.kind==="request"&&field.key==="description"?{...field,required:true}:field} timezone={timezone}
           choices={field.key === "tier"||field.key === "addons" ? optionChoices(field.target ?? "") : undefined}
-          value={data[field.key] ?? defaultValue(field)} change={(value) => setData((previous) => ({...previous,[field.key]:value}))}/>)}
+          value={field.key==="work_type"?selectedWorkType:data[field.key] ?? defaultValue(field)} change={(value) => setData((previous) => ({...previous,[field.key]:value}))}/>)}
         {mode.waitlist ? <label className="toggle-line wide"><input type="checkbox" checked={waitlist}
           onChange={(event) => setWaitlist(event.target.checked)}/><span>Join the waitlist if this time is full</span></label> : null}
         {mode.kind === "request" ? <label className="field wide"><span>Photo (optional)</span>

@@ -1,9 +1,10 @@
 -- Preserve legacy rows while validating new or changed relationships.
+create index app_intake_record on public.app_intake(record_id);
 create function public.app_property_contact_ids(p_property uuid,p_customers uuid[])
 returns uuid[] language sql stable set search_path='' as $$
   select coalesce(array_agg(contact.id),'{}'::uuid[])
   from public.app_records contact
-  where contact.kind='customer' and contact.id=any(p_customers) and (
+  where contact.kind='customer' and (p_customers is null or contact.id=any(p_customers)) and (
     contact.location_id=p_property or exists (
       select 1 from public.app_records unit where unit.kind='unit' and unit.location_id=p_property and (
         unit.customer_id=contact.id or exists (
@@ -28,12 +29,59 @@ returns boolean language sql immutable set search_path='' as $$
     and cost.location_id is not distinct from work.location_id
     and (cost.customer_id is null or cost.customer_id=work.customer_id),false)
 $$;
+-- Legacy rows remain available to authorized staff for correction, but cannot
+-- enter guest-facing or financial projections with inconsistent context.
+create function public.app_valid_maintenance_context(item public.app_records)
+returns boolean language plpgsql stable set search_path='' as $$
+declare parent public.app_records;
+begin
+  if item.id is null then return false; end if;
+  if item.kind='work_cost' then
+    select * into parent from public.app_records where id=item.parent_id;
+    if not public.app_cost_matches_work(parent,item) then return false; end if;
+    return public.app_valid_maintenance_context(parent);
+  end if;
+  if item.kind not in ('request','ticket','occupancy') then return true; end if;
+  if item.kind='occupancy' then
+    return exists(select 1 from public.app_records where id=item.parent_id and kind='unit' and location_id is not distinct from item.location_id);
+  end if;
+  if nullif(item.data->>'unit','') is not null and not exists (
+    select 1 from public.app_records where id=(case when item.data->>'unit' ~* '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
+      then (item.data->>'unit')::uuid end) and kind='unit' and location_id is not distinct from item.location_id
+  ) then return false; end if;
+  if item.kind='ticket' and item.parent_id is not null then
+    select * into parent from public.app_records where id=item.parent_id;
+    if not public.app_work_matches_request(parent,item) then return false; end if;
+    return public.app_valid_maintenance_context(parent);
+  end if;
+  if item.kind='request' and exists(select 1 from public.app_intake where record_id=item.id) then
+    return coalesce(item.customer_id=any(public.app_property_contact_ids(item.location_id,array[item.customer_id])),false);
+  end if;
+  return true;
+end
+$$;
+create function public.app_valid_maintenance_ids(p_ids uuid[])
+returns uuid[] language sql stable set search_path='' as $$
+  select coalesce(array_agg(item.id),'{}'::uuid[]) from public.app_records item
+  where item.id=any(p_ids) and public.app_valid_maintenance_context(item)
+$$;
+create function public.app_property_tenant_choices(p_property uuid)
+returns table(id uuid,title text) language sql stable set search_path='' as $$
+  select contact.id,contact.title from public.app_records contact
+  where contact.kind='customer' and contact.status='active'
+    and contact.id=any(public.app_property_contact_ids(p_property,null))
+  order by contact.title,contact.id limit 1000
+$$;
 revoke all on function public.app_property_contact_ids(uuid,uuid[]),
   public.app_work_matches_request(public.app_records,public.app_records),
-  public.app_cost_matches_work(public.app_records,public.app_records) from public,anon,authenticated;
+  public.app_cost_matches_work(public.app_records,public.app_records),
+  public.app_valid_maintenance_context(public.app_records),public.app_valid_maintenance_ids(uuid[]),
+  public.app_property_tenant_choices(uuid) from public,anon,authenticated;
 grant execute on function public.app_property_contact_ids(uuid,uuid[]),
   public.app_work_matches_request(public.app_records,public.app_records),
-  public.app_cost_matches_work(public.app_records,public.app_records) to service_role;
+  public.app_cost_matches_work(public.app_records,public.app_records),
+  public.app_valid_maintenance_context(public.app_records),public.app_valid_maintenance_ids(uuid[]),
+  public.app_property_tenant_choices(uuid) to service_role;
 
 create function public.app_validate_maintenance_relationships()
 returns trigger language plpgsql set search_path='' as $$
@@ -43,6 +91,12 @@ declare
   field text;
 begin
   if new.kind not in ('unit','request','ticket','work_cost','occupancy','inspection','asset','preventive') then return new; end if;
+  -- The versioned save uses INSERT ON CONFLICT. If this is an existing
+  -- record, the subsequent UPDATE trigger validates only its changed context.
+  if tg_op='INSERT' then
+    perform id from public.app_records where id=new.id for update;
+    if found then return new; end if;
+  end if;
   if new.customer_id is not null and (tg_op='INSERT' or old.customer_id is distinct from new.customer_id)
     and not exists(select 1 from public.app_records where id=new.customer_id and kind='customer') then
     raise exception 'RELATION: Choose a valid tenant.';
@@ -50,6 +104,9 @@ begin
   if tg_op='INSERT' or old.parent_id is distinct from new.parent_id or old.location_id is distinct from new.location_id
     or old.customer_id is distinct from new.customer_id or old.data->>'unit' is distinct from new.data->>'unit' then
     if new.parent_id is not null or new.kind in ('work_cost','occupancy') then
+      if new.kind='ticket' and tg_op='UPDATE' then
+        perform id from public.app_records where id in (old.parent_id,new.parent_id) order by id for update;
+      end if;
       select * into parent from public.app_records where id=new.parent_id for update;
       if new.kind='ticket' and not public.app_work_matches_request(parent,new)
         or new.kind='work_cost' and not public.app_cost_matches_work(parent,new)
@@ -105,7 +162,8 @@ begin
       raise exception 'ACCESS: You no longer have access to change this record.';
     end if;
     if caller.role in ('manager','staff') and caller.location_id is not null and proposed.customer_id is not null
-      and (prior.id is null or prior.customer_id is distinct from proposed.customer_id or prior.location_id is distinct from proposed.location_id)
+      and (prior.id is null or prior.customer_id is distinct from proposed.customer_id or prior.location_id is distinct from proposed.location_id
+        or prior.parent_id is distinct from proposed.parent_id or proposed.kind='occupancy' and prior.status='archived' and proposed.status<>'archived')
       and not proposed.customer_id=any(public.app_property_contact_ids(caller.location_id,array[proposed.customer_id])) then
       raise exception 'ACCESS: Choose a tenant associated with your assigned property.';
     end if;
@@ -179,8 +237,10 @@ begin
   select * into request_row from public.app_records where id=request_id and kind='request' for update;
   if request_row.id is null or request_row.status not in ('accepted','resolved') then continue; end if;
   select exists(select 1 from public.app_records child where parent_id=request_row.id and public.app_work_matches_request(request_row,child)
+      and public.app_valid_maintenance_context(child)
       and status not in ('completed','closed','cancelled')),
-    exists(select 1 from public.app_records child where parent_id=request_row.id and public.app_work_matches_request(request_row,child) and status in ('completed','closed'))
+    exists(select 1 from public.app_records child where parent_id=request_row.id and public.app_work_matches_request(request_row,child)
+      and public.app_valid_maintenance_context(child) and status in ('completed','closed'))
     into active_work,completed_work;
   new_status:=case when not active_work and completed_work then 'resolved' else 'accepted' end;
   if new_status<>request_row.status then
@@ -211,7 +271,7 @@ language sql stable set search_path=public,pg_catalog as $$
       and event.detail->>'from'='completed' and event.detail->>'to'='in_progress'
       and event.created_at>=p_from and event.created_at<p_through
   ) reopening on true
-  where (p_property is null or record.location_id=p_property)
+  where (p_property is null or record.location_id=p_property) and public.app_valid_maintenance_context(record)
     and (
       (record.kind='request' and (record.status not in ('resolved','declined','cancelled')
         or record.created_at>=p_from and record.created_at<p_through
@@ -234,5 +294,6 @@ language sql stable set search_path=public,pg_catalog as $$
   from public.app_records cost join public.app_records work on work.id=cost.parent_id
     and public.app_cost_matches_work(work,cost)
   where cost.kind='work_cost' and cost.status='posted' and cost.parent_id=any(p_orders)
+    and public.app_valid_maintenance_context(work)
   group by cost.parent_id
 $$;

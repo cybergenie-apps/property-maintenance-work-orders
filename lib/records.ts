@@ -29,6 +29,16 @@ export function assertReader(profile: Profile, record: AppRecord) {
   }
 }
 
+export async function validMaintenanceIds(db:AdminClient,ids:string[]) {
+  return new Set(ids.length?must(await db.rpc("app_valid_maintenance_ids",{p_ids:ids})) as string[]:[]);
+}
+
+export async function scopedTenantChoices(profile:Profile) {
+  const property=operatorLocation(profile);
+  if(!property)return undefined;
+  return must(await admin().rpc("app_property_tenant_choices",{p_property:property})) as {id:string;title:string}[];
+}
+
 export function assertOperator(profile: Profile) {
   if (!isOperator(profile)) throw new AppError("This action requires a staff account.",403,"ACCESS");
 }
@@ -204,7 +214,8 @@ export async function prepareRecord(
   if (profileLocation && entity.key !== "location" && location !== profileLocation) {
     throw new AppError("Choose your assigned location.",403,"ACCESS");
   }
-  if (profileLocation && customer && (!previous || customer !== previous.customer_id || location !== previous.location_id)) {
+  if (profileLocation && customer && (!previous || customer !== previous.customer_id || location !== previous.location_id ||
+    parentId!==previous.parent_id || entity.key==="occupancy"&&previous.status==="archived"&&status!=="archived")) {
     const allowed=must(await db.rpc("app_property_contact_ids",{p_property:profileLocation,p_customers:[customer]})) as string[];
     if(!allowed.includes(customer))throw new AppError("Choose a tenant associated with your assigned property.",403,"ACCESS");
   }
@@ -218,7 +229,7 @@ export async function prepareRecord(
     if(!inherited&&!preserved) {
       const property=location?(references.get(location)??await recordById(db,location)):null;
       if(!maintenanceWorkTypes(property?.data.work_types).includes(stringValue(data.work_type)))
-        throw new AppError("Choose a work type configured for this property.");
+      throw new AppError("Choose a work type configured for this property.",400,"WORK_TYPE");
     }
   }
   if (customer && entity.fields.some((field) => field.key === "customer")) data.customer = customer;
@@ -238,7 +249,7 @@ export async function prepareRecord(
     }
     if(entity.key==="ticket") data.helper_ids=members.filter(id=>id!==assignee);
   }
-  if (assignee) {
+  if (assignee && !(entity.key==="work_cost"&&previous?.assignee_id===assignee)) {
     const assigneeProfile = must(await db.from("app_profiles").select("id,role,active,location_id").eq("id",assignee).maybeSingle()) as Profile | null;
     if (!assigneeProfile?.active || assigneeProfile.role === "customer" ||
       (assigneeProfile.location_id && location && assigneeProfile.location_id !== location)) {
@@ -429,7 +440,11 @@ export async function listWorkspace(profile: Profile) {
   if (scope) {
     query = query.or("location_id.eq." + scope + ",id.eq." + scope);
   }
-  const rows = must(await query) as AppRecord[];
+  let rows = must(await query) as AppRecord[];
+  if(profile.role==="customer") {
+    const allowed=await validMaintenanceIds(db,rows.map(row=>row.id));
+    rows=rows.filter(row=>allowed.has(row.id));
+  }
   if(scope&&!rows.some(row=>row.id===scope))rows.push(await recordById(db,scope));
   return rows.filter(row=>canView(profile,row)).map((row) => visibleRecord(profile,row));
 }

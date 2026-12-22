@@ -115,9 +115,11 @@ test("property managers can operate only within their assigned location",async (
   await signIn(page,fixture.managerEmail);
   const workspace=await page.request.get("/api/workspace");
   expect(workspace.ok()).toBeTruthy();
-  const {records}=await workspace.json() as {records:AppRecord[]};
+  const {records,tenantChoices}=await workspace.json() as {records:AppRecord[];tenantChoices:{id:string;title:string}[]};
   expect(records.some(row=>row.id===fixture.ids.site)).toBeTruthy();
   expect(records.some(row=>row.id===fixture.ids.remote)).toBeFalsy();
+  expect(tenantChoices.some(choice=>choice.id===fixture.ids.member)).toBeTruthy();
+  expect(tenantChoices.some(choice=>choice.id===fixture.ids.other)).toBeFalsy();
   expect((await page.request.get("/api/record?id="+fixture.ids.remote)).status()).toBe(404);
   const local=records.find(row=>row.id===fixture.ids.site)!;
   expect((await page.request.post("/api/record",{data:{id:local.id,kind:local.kind,title:local.title,version:local.version}})).ok()).toBeTruthy();
@@ -135,6 +137,9 @@ test("property managers can operate only within their assigned location",async (
 });
 
 testWithGuest("new requests and related work stay in their property context",async ({page,guest})=>{
+  const incomplete=await guest.request.post("/api/intake",{data:{requestId:randomUUID(),mode:"ticket",offer:fixture.ids.offer,
+    name:"Synthetic requester",email:uniqueEmail("blank"),data:{description:"   "}}});
+  expect(incomplete.status()).toBe(400);
   const saved=await guest.request.post("/api/intake",{data:{requestId:randomUUID(),mode:"ticket",offer:fixture.ids.offer,
     name:"Synthetic requester",email:fixture.otherEmail,data:{description:"Check an outlet"}}});
   expect(saved.ok()).toBeTruthy();
@@ -233,7 +238,7 @@ test("availability errors can be retried without losing the request draft",async
     else await route.continue();
   });
   await page.goto("/request");
-  await expect(page.getByRole("alert")).toBeVisible();
+  await expect(page.locator(".notice.error")).toBeVisible();
   await expect(page.getByText("Loading availability…")).toHaveCount(0);
   await contact(page,"Synthetic requester",uniqueEmail("retry"));
   await page.getByLabel("What needs attention").fill("Synthetic issue");
@@ -242,6 +247,30 @@ test("availability errors can be retried without losing the request draft",async
   await expect(page.getByLabel("Name",{exact:true})).toHaveValue("Synthetic requester");
   await expect(page.getByLabel("What needs attention")).toHaveValue("Synthetic issue");
   await expect(page.getByLabel("What needs attention")).toHaveAttribute("required","");
+});
+
+test("retired property work types refresh the catalog without losing other answers",async ({page})=>{
+  let reads=0;
+  await page.route("**/api/public",async route=>{
+    const response=await route.fetch();
+    const payload=await response.json();
+    ++reads;
+    for(const offer of payload.catalog.ticket)if(offer.id===fixture.ids.offer)offer.detail.work_types=reads===1?["Synthetic retired type"]:[];
+    await route.fulfill({response,json:payload});
+  });
+  await page.goto("/request");
+  await page.getByRole("radio",{name:/Suite 204/}).check();
+  await page.getByLabel("Work type").selectOption("Synthetic retired type");
+  await contact(page,"Synthetic work-type requester",uniqueEmail("retired"));
+  await page.getByLabel("What needs attention").fill("Check the switch.");
+  await page.getByRole("button",{name:"Submit maintenance request"}).click();
+  await expect(page.getByLabel("Work type")).toHaveCount(0);
+  await expect(page.getByRole("radio",{name:/Suite 204/})).toBeChecked();
+  await expect(page.getByLabel("Name",{exact:true})).toHaveValue("Synthetic work-type requester");
+  await expect(page.getByLabel("What needs attention")).toHaveValue("Check the switch.");
+  expect(reads).toBeGreaterThan(1);
+  await page.getByRole("button",{name:"Submit maintenance request"}).click();
+  await expect(page).toHaveURL(/\/portal\//);
 });
 
 test("deep links fetch omitted work and sign-out failures permit retry",async ({page})=>{
@@ -258,10 +287,10 @@ test("deep links fetch omitted work and sign-out failures permit retry",async ({
   await expect(dialog(page).getByRole("heading",{name:"Suite temperature check"})).toBeVisible();
   await page.unroute("**/api/workspace");
   await page.goto("/workspace?record="+randomUUID());
-  await expect(page.getByRole("alert")).toHaveText(/linked record is unavailable/i);
+  await expect(page.locator(".notice.error")).toHaveText(/linked record is unavailable/i);
   await page.route("**/api/auth",route=>route.fulfill({status:503,json:{error:"Synthetic outage"}}),{times:1});
   await page.getByRole("button",{name:"Sign out"}).click();
-  await expect(page.getByRole("alert")).toHaveText(/could not sign out/i);
+  await expect(page.locator(".notice.error")).toHaveText(/could not sign out/i);
   await page.getByRole("button",{name:"Sign out"}).click();
   await expect(page).toHaveURL(/\/sign-in/);
   expect((await page.request.get("/api/workspace")).status()).toBe(401);

@@ -1,7 +1,7 @@
 import { csvCell } from "./csv";
 import { admin,must } from "./database";
 import { numberValue,workCostMatches,type AppRecord,type Profile } from "./model";
-import { assertOperator,assertReader,recordById } from "./records";
+import { assertOperator,assertReader,recordById,validMaintenanceIds } from "./records";
 import { AppError } from "./validation";
 
 export async function billbackCsv(profile:Profile,id:string) {
@@ -10,6 +10,7 @@ export async function billbackCsv(profile:Profile,id:string) {
   const order=await recordById(db,id);
   assertReader(profile,order);
   if(order.kind!=="ticket")throw new AppError("Choose a work order.",404);
+  if(!(await validMaintenanceIds(db,[id])).has(id))throw new AppError("Review the linked property and tenant before exporting costs.",409,"RELATION");
   const query=db.from("app_records").select("*").eq("kind","work_cost").eq("status","posted").eq("parent_id",order.id);
   const expenses=(must(await (order.location_id?query.eq("location_id",order.location_id):query.is("location_id",null))
     .order("created_at").limit(1000)) as AppRecord[]).filter(row=>workCostMatches(order,row));

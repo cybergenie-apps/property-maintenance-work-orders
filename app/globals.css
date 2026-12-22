@@ -114,6 +114,7 @@ small { font-size:.8rem; color:var(--muted); }
 .subhead { margin:0 0 12px; }
 .subhead:not(:first-child) { margin-top:24px; }
 .catalog-group { display:grid;gap:8px; border:0;padding:0;margin:0;min-width:0; }
+.catalog-group .notice { margin-bottom:0; }
 .catalog-group legend { font-family:"Manrope Variable",sans-serif;font-size:1.08rem;font-weight:800; margin-bottom:10px; }
 .offer { display:flex;gap:9px;align-items:center;min-height:57px; padding:9px 10px;border:1px solid var(--line);border-radius:10px;cursor:pointer; }
 .offer:hover,.offer.chosen { border-color:var(--accent);background:color-mix(in srgb,var(--accent) 5%,white); }

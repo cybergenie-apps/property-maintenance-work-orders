@@ -15,7 +15,7 @@ import { RecordEditor } from "./record-editor";
 import { Calendar, Dashboard, Team } from "./workspace-views";
 
 const app:AppDefinition = definition;
-type WorkspaceData = {profile:Profile;records:AppRecord[];team:Profile[];zone:string;mode:"live"|"demo"|"disabled"};
+type WorkspaceData = {profile:Profile;records:AppRecord[];team:Profile[];tenantChoices?:{id:string;title:string}[];zone:string;mode:"live"|"demo"|"disabled"};
 type Editing = {key:string;kind:string;record?:AppRecord;initial?:RecordDraft};
 
 import { PropertyTriage } from "./property-triage";
@@ -199,7 +199,7 @@ export function Workspace() {
       </main>
     </div>
     {editing && editorEntity ? <RecordEditor key={editing.key} entity={editorEntity} record={editing.record}
-      initial={editing.initial} records={records} people={team} profile={profile} zone={zone} mode={mode}
+      initial={editing.initial} records={records} people={team} tenantChoices={data.tenantChoices} profile={profile} zone={zone} mode={mode}
       onClose={() => setEditing(null)} onSave={saved} onConvert={convert} onOpen={open} reload={refresh}/> : null}
   </div>;
 }

@@ -7,6 +7,7 @@ update public.app_portal_links set expires_at=least(expires_at,clock_timestamp()
 create index app_portal_record on public.app_portal_links(record_id);
 create index app_portal_customer on public.app_portal_links(customer_id) where bound;
 alter table public.app_maintenance_preferences add column context_valid boolean not null default true;
+update public.app_maintenance_preferences set context_valid=false;
 
 create function public.app_expire_customer_grants()
 returns trigger language plpgsql set search_path='' as $$
@@ -42,8 +43,15 @@ begin
   if item.id is null or item.version is distinct from p_version then
     raise exception 'STALE: This record changed. Refresh it before issuing a link.';
   end if;
+  if not public.app_valid_maintenance_context(item) then
+    raise exception 'RELATION: Review the linked property and tenant before sharing.';
+  end if;
   if p_actor is not null and (caller.role not in ('owner','manager','staff') or not public.app_can_operate_record(caller,item)) then
     raise exception 'ACCESS: You do not have access to share this record.';
+  end if;
+  if caller.role in ('manager','staff') and caller.location_id is not null and item.customer_id is not null
+    and not item.customer_id=any(public.app_property_contact_ids(caller.location_id,array[item.customer_id])) then
+    raise exception 'ACCESS: Review the tenant association with an installation manager.';
   end if;
   if item.customer_id is not null then
     perform id from public.app_records where id=item.customer_id and kind='customer' and status='active' for share;
@@ -72,7 +80,7 @@ begin
     perform id from public.app_records where id=item.customer_id and kind='customer' and status='active' for share;
     if not found then raise exception 'NOT_FOUND: This link is missing or expired. Ask the business for a new link.'; end if;
   end if;
-  if item.id is null or not exists(select 1 from public.app_portal_links where token_hash=p_hash and record_id=item.id
+  if item.id is null or not public.app_valid_maintenance_context(item) or not exists(select 1 from public.app_portal_links where token_hash=p_hash and record_id=item.id
     and bound and expires_at>clock_timestamp() and customer_id is not distinct from item.customer_id
     and location_id is not distinct from item.location_id) then
     raise exception 'NOT_FOUND: This link is missing or expired. Ask the business for a new link.';
@@ -96,6 +104,13 @@ begin
   if (p_row->>'id')::uuid<>item.id and not (item.kind='reservation' and p_row->>'kind'='change_request'
     and (p_row->>'parent_id')::uuid=item.id) then
     raise exception 'ACCESS: The link does not authorize this record.';
+  end if;
+  if (p_row->>'id')::uuid=item.id and (p_row->>'kind' is distinct from item.kind
+    or (p_row->>'customer_id')::uuid is distinct from item.customer_id
+    or (p_row->>'location_id')::uuid is distinct from item.location_id
+    or (p_row->>'parent_id')::uuid is distinct from item.parent_id
+    or p_row->'data'->>'unit' is distinct from item.data->>'unit') then
+    raise exception 'ACCESS: This link cannot change record context.';
   end if;
   return public.app_save_record(null,p_row,p_resources,p_quantity,p_credit,p_event);
 end
@@ -154,14 +169,33 @@ begin
 end
 $$;
 
+create function public.app_operator_attachment(p_actor uuid,p_record uuid,p_version integer,p_path text,p_filename text,p_mime text,p_step text)
+returns uuid language plpgsql set search_path='' as $$
+declare caller public.app_profiles; item public.app_records; attachment uuid;
+begin
+  select * into caller from public.app_profiles where id=p_actor for share;
+  select * into item from public.app_records where id=p_record for update;
+  if not public.app_can_operate_record(caller,item) then raise exception 'ACCESS: You no longer have upload access.'; end if;
+  if item.version is distinct from p_version then raise exception 'STALE: This record changed. Refresh before uploading.'; end if;
+  if (select count(*) from public.app_files where record_id=item.id)>=20 then
+    raise exception 'RELATION: This item already has 20 attachments.';
+  end if;
+  insert into public.app_files(record_id,path,filename,mime,procedure_step)
+    values(item.id,p_path,p_filename,p_mime,p_step) returning id into attachment;
+  return attachment;
+end
+$$;
+
 revoke all on function public.app_issue_portal(uuid,integer,text,timestamptz,uuid),
   public.app_resolve_portal(text,uuid,integer),public.app_portal_write(text,uuid,integer,jsonb,uuid[],integer,uuid,jsonb),
   public.app_portal_message(text,uuid,integer,text),public.app_portal_preferences(text,uuid,integer,boolean,integer,text),
-  public.app_portal_attachment(text,uuid,integer,text,text,text) from public,anon,authenticated;
+  public.app_portal_attachment(text,uuid,integer,text,text,text),
+  public.app_operator_attachment(uuid,uuid,integer,text,text,text,text) from public,anon,authenticated;
 grant execute on function public.app_issue_portal(uuid,integer,text,timestamptz,uuid),
   public.app_resolve_portal(text,uuid,integer),public.app_portal_write(text,uuid,integer,jsonb,uuid[],integer,uuid,jsonb),
   public.app_portal_message(text,uuid,integer,text),public.app_portal_preferences(text,uuid,integer,boolean,integer,text),
-  public.app_portal_attachment(text,uuid,integer,text,text,text) to service_role;
+  public.app_portal_attachment(text,uuid,integer,text,text,text),
+  public.app_operator_attachment(uuid,uuid,integer,text,text,text,text) to service_role;
 
 create or replace function public.app_create_intake(p_key uuid,p_bucket text,p_contact jsonb,p_row jsonb,
   p_resources uuid[],p_quantity integer,p_credit uuid,p_token_hash text,p_token_expires timestamptz)
@@ -200,8 +234,8 @@ begin
   end if;
   saved := public.app_save_record(null,p_row,p_resources,p_quantity,p_credit,
     jsonb_build_object('origin','public'));
-  perform public.app_issue_portal(saved.id,saved.version,p_token_hash,p_token_expires);
   insert into public.app_intake(id,bucket,record_id) values (p_key,p_bucket,saved.id);
+  perform public.app_issue_portal(saved.id,saved.version,p_token_hash,p_token_expires);
   return saved;
 end
 $$;

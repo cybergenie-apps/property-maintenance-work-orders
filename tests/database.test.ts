@@ -37,6 +37,10 @@ const remoteChange=await db.rpc("app_write_record",{p_actor:fixture.manager,p_ro
 assert.match(remoteChange.error?.message??"",/ACCESS:/);
 assert.ok((await manager.rpc("app_write_record",{p_actor:fixture.manager,p_role:"manager",p_location:fixture.ids.site,
   p_row:remoteRecord})).error,"Authenticated accounts cannot invoke privileged mutation directly.");
+const inheritedProperty=first(must(await db.from("app_records").insert({kind:"location",title:"Synthetic nested legacy property",
+  status:"active",location_id:fixture.ids.site}).select("id").single()));
+assert.deepEqual(must(await manager.from("app_records").select("id").eq("id",inheritedProperty.id)),[]);
+assert.deepEqual(must(await staff.from("app_records").select("id").eq("id",inheritedProperty.id)),[]);
 console.log("✓ Migrations, authentication, row access, and restricted RPCs");
 
 {
@@ -48,6 +52,13 @@ console.log("✓ Migrations, authentication, row access, and restricted RPCs");
   const cost=await db.from("app_records").insert({kind:"work_cost",title:"Synthetic unrelated cost",status:"posted",
     location_id:fixture.ids.remote,parent_id:fixture.ids.primary});
   assert.match(cost.error?.message??"",/RELATION:/);
+  const archived=first(must(await db.from("app_records").insert({kind:"occupancy",title:"Synthetic historic occupancy",status:"archived",
+    location_id:fixture.ids.site,parent_id:fixture.ids.offer,customer_id:fixture.ids.other,
+    data:{unit:fixture.ids.offer,move_in:"2020-01-01",move_out:"2020-02-01"}}).select("*").single())) as AppRecord;
+  const activate=await db.rpc("app_write_record",{p_actor:fixture.manager,p_role:"manager",p_location:fixture.ids.site,
+    p_row:{...archived,status:"ended"}});
+  assert.match(activate.error?.message??"",/ACCESS:/);
+  must(await db.from("app_records").delete().eq("id",archived.id));
   console.log("✓ Work and cost relationship integrity");
 }
 

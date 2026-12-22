@@ -251,7 +251,7 @@ export function canView(profile: Profile, record: AppRecord) {
   if (!profile.active) return false;
   if (isOperator(profile)) {
     const scope = operatorLocation(profile);
-    return !scope || scope === record.location_id || (record.kind === "location" && scope === record.id);
+    return !scope || scope === (record.kind === "location" ? record.id : record.location_id);
   }
   if (profile.role === "vendor") return (!profile.location_id||profile.location_id===record.location_id) &&
     (record.assignee_id === profile.id || record.kind==="ticket" && valueArray(record.data.helper_ids).includes(profile.id));

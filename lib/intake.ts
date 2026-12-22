@@ -5,7 +5,7 @@ import { createHash, createHmac, randomBytes, randomUUID } from "node:crypto";
 import type { Intake, AppRecord, FieldValue, Profile, PublicOffer, PortalView, RecordData } from "./model";
 import { labelFor, linkedWorkMatches, numberValue, stringValue } from "./model";
 import { admin, first, must, type AdminClient } from "./database";
-import { assertOperator, assertReader, copiedValue, definition, entityFor, prepareRecord, recordById } from "./records";
+import { assertOperator, assertReader, copiedValue, definition, entityFor, prepareRecord, recordById, validMaintenanceIds } from "./records";
 import { AppError, e164, type IntakeInput } from "./validation";
 import { allowedPayments } from "./payment-rules";
 
@@ -61,9 +61,10 @@ export async function publicCatalog() {
   return {catalog,options};
 }
 
-export async function portalRecord(db: AdminClient, token: string) {
+export async function portalRecord(db: AdminClient, token: string,expected?:Pick<AppRecord,"id"|"version">) {
   if (!/^[A-Za-z0-9_-]{32,128}$/.test(token)) throw new AppError("This link is missing or expired.",404,"NOT_FOUND");
-  return first(must(await db.rpc("app_resolve_portal",{p_hash:tokenHash(token)})) as AppRecord|AppRecord[]);
+  return first(must(await db.rpc("app_resolve_portal",{p_hash:tokenHash(token),p_record:expected?.id??null,
+    p_version:expected?.version??null})) as AppRecord|AppRecord[]);
 }
 
 export async function createPortalLink(profile: Profile, id: string) {
@@ -147,7 +148,7 @@ export async function submitIntake(input: IntakeInput) {
       data.public_update = stringValue(property.data.emergency_notes) + (property.data.after_hours_phone
         ? " Call " + stringValue(property.data.after_hours_phone) + "." : "");
     }
-    if (!stringValue(data.description)) throw new AppError("Describe the maintenance issue.");
+    if (!stringValue(data.description).trim()) throw new AppError("Describe the maintenance issue.");
   }
 
   let status = mode.status;
@@ -211,13 +212,14 @@ export async function portalView(db: AdminClient, row: AppRecord): Promise<Porta
   data.payment_status = row.data.payment_status ?? null;
   const work = row.kind==="request" ? must(await db.from("app_records").select("*")
     .eq("kind","ticket").eq("parent_id",row.id).order("created_at")) as AppRecord[] : [];
+  const permitted=await validMaintenanceIds(db,work.map(item=>item.id));
   const preferences=["request","ticket"].includes(row.kind)?await contactPreference(db,row.id):null;
   return {
     ...(["request","ticket"].includes(row.kind)?{
       optionalReminders:preferences?.reminders??false,feedbackEligible:["completed","closed","resolved"].includes(row.status),
       feedbackRating:preferences?.rating??null,
     }:{}),
-    linkedWork:work.filter(item=>linkedWorkMatches(row,item)).map(item=>({title:item.title,status:item.status,starts_at:item.starts_at,
+    linkedWork:work.filter(item=>permitted.has(item.id)&&linkedWorkMatches(row,item)).map(item=>({title:item.title,status:item.status,starts_at:item.starts_at,
       resolution:stringValue(item.data.resolution || item.data.public_update)})),
     id:row.id,kind:row.kind,title:row.title,status:expired ? "expired" : row.status,amount_cents:row.amount_cents,
     paid_cents:numberValue(row.data.paid_cents),hold_until:row.hold_until,starts_at:row.starts_at,ends_at:row.ends_at,data,

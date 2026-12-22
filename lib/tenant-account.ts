@@ -1,11 +1,13 @@
 import { admin,must } from "./database";
 import { numberValue,operatorLocation,stringValue,type AppRecord,type Profile } from "./model";
-import { assertOperator,assertReader,recordById,visibleRecord } from "./records";
+import { assertOperator,assertReader,recordById,validMaintenanceIds,visibleRecord } from "./records";
 import { AppError } from "./validation";
 
 export async function maintenanceRecord(profile:Profile,id:string) {
-  const row=await recordById(admin(),id);
+  const db=admin();
+  const row=await recordById(db,id);
   assertReader(profile,row);
+  if(profile.role==="customer"&&!(await validMaintenanceIds(db,[id])).has(id))throw new AppError("This record could not be found.",404);
   return visibleRecord(profile,row);
 }
 
@@ -56,6 +58,8 @@ export async function tenantAccount(profile:Profile,id:string) {
     const unit=linked.get(stringValue(row.data.unit));
     return !row.data.unit||unit?.kind==="unit"&&unit.location_id===row.location_id;
   });
+  const valid=await validMaintenanceIds(db,work.map(row=>row.id));
+  work=work.filter(row=>valid.has(row.id));
   const billable=work.filter(row=>row.kind==="ticket"&&row.data.billable===true).map(row=>row.id);
   const posted=new Map<string,number>();
   for(let offset=0;offset<billable.length;offset+=100) {
