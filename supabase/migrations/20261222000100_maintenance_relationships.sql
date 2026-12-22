@@ -16,6 +16,19 @@ returns uuid[] language sql stable set search_path='' as $$
     )
   )
 $$;
+-- Mutations of trusted associations and their consumers share the same
+-- transaction lock for each property/contact pair.
+create function public.app_lock_property_contacts(p_property uuid,p_customer uuid,p_other_property uuid default null,p_other_customer uuid default null)
+returns void language plpgsql set search_path='' as $$
+declare lock_key bigint;
+begin
+  for lock_key in select distinct hashtextextended(property::text||':'||customer::text,69)
+    from (values(p_property,p_customer),(p_other_property,p_other_customer)) contexts(property,customer)
+    where property is not null and customer is not null order by 1 loop
+    perform pg_advisory_xact_lock(lock_key);
+  end loop;
+end
+$$;
 create function public.app_work_matches_request(request public.app_records,work public.app_records)
 returns boolean language sql immutable set search_path='' as $$
   select coalesce(request.kind='request' and work.kind='ticket' and work.parent_id=request.id
@@ -73,11 +86,13 @@ returns table(id uuid,title text) language sql stable set search_path='' as $$
   order by contact.title,contact.id limit 1000
 $$;
 revoke all on function public.app_property_contact_ids(uuid,uuid[]),
+  public.app_lock_property_contacts(uuid,uuid,uuid,uuid),
   public.app_work_matches_request(public.app_records,public.app_records),
   public.app_cost_matches_work(public.app_records,public.app_records),
   public.app_valid_maintenance_context(public.app_records),public.app_valid_maintenance_ids(uuid[]),
   public.app_property_tenant_choices(uuid) from public,anon,authenticated;
 grant execute on function public.app_property_contact_ids(uuid,uuid[]),
+  public.app_lock_property_contacts(uuid,uuid,uuid,uuid),
   public.app_work_matches_request(public.app_records,public.app_records),
   public.app_cost_matches_work(public.app_records,public.app_records),
   public.app_valid_maintenance_context(public.app_records),public.app_valid_maintenance_ids(uuid[]),
@@ -154,7 +169,13 @@ begin
   if p_actor is not null then
     select * into caller from public.app_profiles where id=p_actor for share;
     proposed:=jsonb_populate_record(null::public.app_records,p_row);
-    select * into prior from public.app_records where id=proposed.id;
+    if proposed.kind='occupancy' then
+      perform id from public.app_records where id=proposed.parent_id and kind='unit' for update;
+    end if;
+    select * into prior from public.app_records where id=proposed.id for update;
+    if caller.role in ('manager','staff') and caller.location_id is not null and proposed.kind in ('unit','occupancy') then
+      perform public.app_lock_property_contacts(prior.location_id,prior.customer_id,proposed.location_id,proposed.customer_id);
+    end if;
     if caller.id is null or caller.role is distinct from p_role or caller.location_id is distinct from p_location
       or not public.app_can_operate_record(caller,proposed)
       or (prior.id is not null and not public.app_can_operate_record(caller,prior))
@@ -236,6 +257,10 @@ begin
   for request_id in select distinct id from unnest(array[prior_parent,new.parent_id]) id where id is not null order by id loop
   select * into request_row from public.app_records where id=request_id and kind='request' for update;
   if request_row.id is null or request_row.status not in ('accepted','resolved') then continue; end if;
+  if not (public.app_work_matches_request(request_row,new) and public.app_valid_maintenance_context(new)) then
+    if tg_op='INSERT' then continue; end if;
+    if not (public.app_work_matches_request(request_row,old) and public.app_valid_maintenance_context(old)) then continue; end if;
+  end if;
   select exists(select 1 from public.app_records child where parent_id=request_row.id and public.app_work_matches_request(request_row,child)
       and public.app_valid_maintenance_context(child)
       and status not in ('completed','closed','cancelled')),

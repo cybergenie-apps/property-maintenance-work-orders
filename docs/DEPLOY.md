@@ -78,7 +78,7 @@ Before upgrading, inventory the property assignments of managers and staff and v
 
 Pause scheduled message processing during the upgrade window and take a coordinated database and attachment backup. The upgrade expires older customer links and suppresses pending messages whose recipient context cannot be verified. Request fresh confirmation of prior optional visit preferences. Authorized staff can share fresh links and send current updates after the upgrade. Check active labor timers and review entries requiring reconciliation in work-order activity, including earlier timers with an uncertain original property or access boundary. Verify these cases on a separate installation before scheduling the hosted upgrade.
 
-The worker checks the recipient before submitting each queued notification. A delivery already authorized and in progress at the time of a later account change can complete at the provider; review its recorded delivery outcome during reconciliation.
+The worker checks the recipient before submitting each queued notification. A delivery already authorized and in progress at the time of a later account change can complete at the provider; review its recorded delivery outcome during reconciliation. Installation-wide operators can review historical messages whose original property context was unavailable during the upgrade.
 
 The public request form currently applies a rolling allowance of 12 submissions per requester email within 15 minutes. Review hosting request limits and expected tenant volume, and configure the operator's chosen traffic controls before launch.
 

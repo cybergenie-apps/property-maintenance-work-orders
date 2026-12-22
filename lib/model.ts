@@ -253,7 +253,7 @@ export function canView(profile: Profile, record: AppRecord) {
     const scope = operatorLocation(profile);
     return !scope || scope === (record.kind === "location" ? record.id : record.location_id);
   }
-  if (profile.role === "vendor") return (!profile.location_id||profile.location_id===record.location_id) &&
+  if (profile.role === "vendor") return record.kind!=="work_cost" && (!profile.location_id||profile.location_id===record.location_id) &&
     (record.assignee_id === profile.id || record.kind==="ticket" && valueArray(record.data.helper_ids).includes(profile.id));
   return !!profile.customer_id && (record.id === profile.customer_id || record.customer_id === profile.customer_id);
 }

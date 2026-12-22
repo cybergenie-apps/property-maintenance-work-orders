@@ -12,7 +12,7 @@ import { MaintenanceClock } from "./maintenance-clock";
 import { PropertyQuestions } from "./property-questions";
 import { answersOf,savedPropertyForm } from "@/lib/property-forms";
 import type { AppRecord, Charge, Conversion, Entity, EventRow, FileRow, MessageRow, PaymentPurpose, PortalView, Profile, RecordDraft } from "@/lib/model";
-import { allowedStates, isOperator, labelFor, numberValue, stringValue } from "@/lib/model";
+import { allowedStates, isOperator, labelFor, numberValue, operatorLocation, stringValue } from "@/lib/model";
 import { allowedPayments } from "@/lib/payment-rules";
 import { centsInput, fieldToDraft } from "@/lib/validation";
 import {
@@ -28,8 +28,10 @@ type Details = {feedback?:{rating:number|null}|null;contextValid?:boolean;files:
 type Checkout = {payment:string;amount:number;mode:"demo" | "stripe";url:string|null};
 
 function beginning(entity:Entity,record?:AppRecord,initial?:RecordDraft) {
-  return {...Object.fromEntries(entity.fields.map((field) => [field.key,record?.data[field.key] !== undefined
-    ? fieldToDraft(field,record.data[field.key]) : defaultValue(field)])),...initial?.data};
+  return {...Object.fromEntries(entity.fields.map((field) => {
+    const value=field.key==="customer"&&record?record.customer_id:record?.data[field.key];
+    return [field.key,value!==undefined?fieldToDraft(field,value):defaultValue(field)];
+  })),...initial?.data};
 }
 
 export function RecordEditor({entity,record,initial,records,people,tenantChoices,profile,zone,mode,onClose,onSave,onConvert,onOpen,reload}:Props) {
@@ -333,7 +335,7 @@ export function RecordEditor({entity,record,initial,records,people,tenantChoices
               <label className="toggle-line wide"><input name="link" type="checkbox" defaultChecked/><span>Include customer link</span></label>
             </div>
             <div className="actions"><button className="button primary" disabled={busy||!record.customer_id} type="submit">Queue message</button>
-              {mode==="demo"?<button type="button" className="button subtle" disabled={busy} onClick={()=>{
+              {mode==="demo"&&!operatorLocation(profile)?<button type="button" className="button subtle" disabled={busy} onClick={()=>{
                 void run(async()=>{setLoading(true);try{await requestJson("outbox/run",{});await updateDetails();setNotice("Local queue processed.");}
                 finally{setLoading(false);}});
               }}>{loading?"Processing…":"Process local queue"}</button>:null}

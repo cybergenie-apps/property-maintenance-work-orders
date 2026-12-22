@@ -2,11 +2,14 @@
 alter table public.app_portal_links
   add column bound boolean not null default false,
   add column customer_id uuid,
-  add column location_id uuid;
+  add column location_id uuid,
+  add column requires_property_contact boolean not null default false;
 update public.app_portal_links set expires_at=least(expires_at,clock_timestamp());
 create index app_portal_record on public.app_portal_links(record_id);
 create index app_portal_customer on public.app_portal_links(customer_id) where bound;
-alter table public.app_maintenance_preferences add column context_valid boolean not null default true;
+alter table public.app_maintenance_preferences
+  add column context_valid boolean not null default true,
+  add column requires_property_contact boolean not null default false;
 update public.app_maintenance_preferences set context_valid=false;
 
 create function public.app_expire_customer_grants()
@@ -32,9 +35,10 @@ revoke all on function public.app_expire_customer_grants() from public,anon,auth
 create trigger app_expire_customer_grants after update of customer_id,location_id,data,status on public.app_records
   for each row execute function public.app_expire_customer_grants();
 
-create function public.app_issue_portal(p_record uuid,p_version integer,p_hash text,p_expires timestamptz,p_actor uuid default null)
+create function public.app_issue_portal(p_record uuid,p_version integer,p_hash text,p_expires timestamptz,p_actor uuid default null,
+  p_require_contact boolean default false)
 returns void language plpgsql set search_path='' as $$
-declare item public.app_records; caller public.app_profiles;
+declare item public.app_records; caller public.app_profiles; require_contact boolean;
 begin
   if p_actor is not null then
     select * into caller from public.app_profiles where id=p_actor for share;
@@ -43,14 +47,15 @@ begin
   if item.id is null or item.version is distinct from p_version then
     raise exception 'STALE: This record changed. Refresh it before issuing a link.';
   end if;
+  perform public.app_lock_property_contacts(item.location_id,item.customer_id);
   if not public.app_valid_maintenance_context(item) then
     raise exception 'RELATION: Review the linked property and tenant before sharing.';
   end if;
   if p_actor is not null and (caller.role not in ('owner','manager','staff') or not public.app_can_operate_record(caller,item)) then
     raise exception 'ACCESS: You do not have access to share this record.';
   end if;
-  if caller.role in ('manager','staff') and caller.location_id is not null and item.customer_id is not null
-    and not item.customer_id=any(public.app_property_contact_ids(caller.location_id,array[item.customer_id])) then
+  require_contact:=p_require_contact or coalesce(caller.role in ('manager','staff') and caller.location_id is not null and item.customer_id is not null,false);
+  if require_contact and not coalesce(item.customer_id=any(public.app_property_contact_ids(item.location_id,array[item.customer_id])),false) then
     raise exception 'ACCESS: Review the tenant association with an installation manager.';
   end if;
   if item.customer_id is not null then
@@ -60,8 +65,8 @@ begin
   if p_expires<=clock_timestamp() then
     raise exception 'RELATION: Choose a valid link expiration.';
   end if;
-  insert into public.app_portal_links(token_hash,record_id,expires_at,bound,customer_id,location_id)
-    values(p_hash,item.id,least(p_expires,clock_timestamp()+interval '30 days'),true,item.customer_id,item.location_id);
+  insert into public.app_portal_links(token_hash,record_id,expires_at,bound,customer_id,location_id,requires_property_contact)
+    values(p_hash,item.id,least(p_expires,clock_timestamp()+interval '30 days'),true,item.customer_id,item.location_id,require_contact);
 end
 $$;
 
@@ -76,13 +81,15 @@ begin
     raise exception 'NOT_FOUND: This link is missing or expired. Ask the business for a new link.';
   end if;
   select * into item from public.app_records where id=target for update;
+  perform public.app_lock_property_contacts(item.location_id,item.customer_id);
   if item.customer_id is not null then
     perform id from public.app_records where id=item.customer_id and kind='customer' and status='active' for share;
     if not found then raise exception 'NOT_FOUND: This link is missing or expired. Ask the business for a new link.'; end if;
   end if;
   if item.id is null or not public.app_valid_maintenance_context(item) or not exists(select 1 from public.app_portal_links where token_hash=p_hash and record_id=item.id
     and bound and expires_at>clock_timestamp() and customer_id is not distinct from item.customer_id
-    and location_id is not distinct from item.location_id) then
+    and location_id is not distinct from item.location_id and (not requires_property_contact
+      or item.customer_id=any(public.app_property_contact_ids(item.location_id,array[item.customer_id])))) then
     raise exception 'NOT_FOUND: This link is missing or expired. Ask the business for a new link.';
   end if;
   if p_version is not null and item.version<>p_version then
@@ -131,23 +138,26 @@ $$;
 
 create function public.app_portal_preferences(p_hash text,p_record uuid,p_version integer,p_enabled boolean,p_rating integer,p_feedback text)
 returns void language plpgsql set search_path='' as $$
-declare item public.app_records;
+declare item public.app_records; require_contact boolean;
 begin
   item:=public.app_resolve_portal(p_hash,p_record,p_version);
   if item.kind not in ('request','ticket') or p_rating is not null and item.status not in ('completed','closed','resolved') then
     raise exception 'STALE: These preferences are no longer available.';
   end if;
   if p_enabled is not null or p_rating is not null then
-    update public.app_maintenance_preferences set reminders=false,rating=null,feedback=null,context_valid=true
+    update public.app_maintenance_preferences set reminders=false,rating=null,feedback=null,context_valid=true,requires_property_contact=false
       where record_id=item.id and not context_valid;
   end if;
+  select requires_property_contact into require_contact from public.app_portal_links where token_hash=p_hash;
   if p_enabled is not null then
-    insert into public.app_maintenance_preferences(record_id,reminders) values(item.id,p_enabled)
-      on conflict(record_id) do update set reminders=excluded.reminders;
+    insert into public.app_maintenance_preferences(record_id,reminders,requires_property_contact) values(item.id,p_enabled,require_contact)
+      on conflict(record_id) do update set reminders=excluded.reminders,
+        requires_property_contact=app_maintenance_preferences.requires_property_contact or excluded.requires_property_contact;
   end if;
   if p_rating is not null then
-    insert into public.app_maintenance_preferences(record_id,rating,feedback) values(item.id,p_rating,p_feedback)
-      on conflict(record_id) do update set rating=excluded.rating,feedback=excluded.feedback;
+    insert into public.app_maintenance_preferences(record_id,rating,feedback,requires_property_contact) values(item.id,p_rating,p_feedback,require_contact)
+      on conflict(record_id) do update set rating=excluded.rating,feedback=excluded.feedback,
+        requires_property_contact=app_maintenance_preferences.requires_property_contact or excluded.requires_property_contact;
   end if;
 end
 $$;
@@ -186,12 +196,12 @@ begin
 end
 $$;
 
-revoke all on function public.app_issue_portal(uuid,integer,text,timestamptz,uuid),
+revoke all on function public.app_issue_portal(uuid,integer,text,timestamptz,uuid,boolean),
   public.app_resolve_portal(text,uuid,integer),public.app_portal_write(text,uuid,integer,jsonb,uuid[],integer,uuid,jsonb),
   public.app_portal_message(text,uuid,integer,text),public.app_portal_preferences(text,uuid,integer,boolean,integer,text),
   public.app_portal_attachment(text,uuid,integer,text,text,text),
   public.app_operator_attachment(uuid,uuid,integer,text,text,text,text) from public,anon,authenticated;
-grant execute on function public.app_issue_portal(uuid,integer,text,timestamptz,uuid),
+grant execute on function public.app_issue_portal(uuid,integer,text,timestamptz,uuid,boolean),
   public.app_resolve_portal(text,uuid,integer),public.app_portal_write(text,uuid,integer,jsonb,uuid[],integer,uuid,jsonb),
   public.app_portal_message(text,uuid,integer,text),public.app_portal_preferences(text,uuid,integer,boolean,integer,text),
   public.app_portal_attachment(text,uuid,integer,text,text,text),
@@ -223,6 +233,10 @@ begin
       and status='active' and lower(data->>'email') = lower(p_contact->>'email')
       and (p_row->>'kind'<>'request' or id=any(public.app_property_contact_ids(property,array[id])))
       order by (location_id=property) desc nulls last,created_at,id limit 1 for share;
+  end if;
+  if contact.id is not null and p_row->>'kind'='request' then
+    perform public.app_lock_property_contacts(property,contact.id);
+    if not contact.id=any(public.app_property_contact_ids(property,array[contact.id])) then contact:=null; end if;
   end if;
   if contact.id is null and p_contact->>'name' is not null then
     insert into public.app_records(kind,title,status,data,location_id) values

@@ -5,6 +5,7 @@ import { loadEnvFile } from "node:process";
 import { createClient } from "@supabase/supabase-js";
 import { admin, first, integrationsMode, must, publicConfig } from "../lib/database";
 import { definition } from "../lib/definition";
+import { processScheduledRecords } from "../lib/operations";
 import type { AppRecord, Charge } from "../lib/model";
 
 loadEnvFile(".env.local");
@@ -60,6 +61,60 @@ console.log("✓ Migrations, authentication, row access, and restricted RPCs");
   assert.match(activate.error?.message??"",/ACCESS:/);
   must(await db.from("app_records").delete().eq("id",archived.id));
   console.log("✓ Work and cost relationship integrity");
+}
+
+{
+  const contact=first(must(await db.from("app_records").insert({kind:"customer",title:"Synthetic association tenant",status:"active",
+    data:{email:"association-check@example.test"}}).select("id").single()));
+  const unit=first(must(await db.from("app_records").insert({kind:"unit",title:"Synthetic association unit",status:"active",
+    location_id:fixture.ids.site,customer_id:contact.id,data:{public:true,customer:contact.id}}).select("id").single()));
+  const id=randomUUID(),key=randomUUID(),hash=randomUUID().replaceAll("-","");
+  const args={p_key:key,p_bucket:"synthetic-association-check",p_contact:{name:"Synthetic tenant",email:"association-check@example.test"},
+    p_row:{id,kind:"request",title:"Synthetic receipt",status:"new",version:0,location_id:fixture.ids.site,data:{unit:unit.id}},
+    p_resources:[],p_quantity:1,p_credit:null,p_token_hash:hash,p_token_expires:new Date(Date.now()+86400000).toISOString()};
+  try {
+    const saved=first(must(await db.rpc("app_create_intake",args)) as AppRecord|AppRecord[]);
+    assert.equal(saved.customer_id,contact.id);
+    assert.equal(first(must(await db.rpc("app_resolve_portal",{p_hash:hash})) as AppRecord|AppRecord[]).id,id);
+    must(await db.from("app_records").update({customer_id:null,data:{public:true,customer:null}}).eq("id",unit.id));
+    assert.match((await db.rpc("app_resolve_portal",{p_hash:hash})).error?.message??"",/NOT_FOUND:/);
+    must(await db.from("app_records").update({customer_id:contact.id,data:{public:true,customer:contact.id}}).eq("id",unit.id));
+    assert.match((await db.rpc("app_resolve_portal",{p_hash:hash})).error?.message??"",/NOT_FOUND:/);
+  } finally {
+    must(await db.from("app_intake").delete().eq("id",key));
+    must(await db.from("app_records").delete().eq("id",id));
+    must(await db.from("app_records").delete().eq("id",unit.id));
+    must(await db.from("app_records").delete().eq("id",contact.id));
+  }
+  console.log("✓ Restored association does not restore an expired receipt");
+}
+
+{
+  const due=new Date(Date.now()-86400000).toISOString().slice(0,10);
+  const asset=first(must(await db.from("app_records").insert({kind:"asset",title:"Synthetic moved asset",status:"active",
+    location_id:fixture.ids.site}).select("id").single()));
+  const rows=must(await db.from("app_records").insert([
+    {kind:"preventive",title:"Synthetic review plan",status:"active",location_id:fixture.ids.site,
+      data:{location:fixture.ids.site,asset:asset.id,next_due:due,interval_days:30}},
+    {kind:"preventive",title:"Synthetic valid plan",status:"active",location_id:fixture.ids.site,
+      data:{location:fixture.ids.site,next_due:due,interval_days:30}},
+  ]).select("id,title"))??[];
+  const bad=rows.find(row=>row.title==="Synthetic review plan")!,good=rows.find(row=>row.title==="Synthetic valid plan")!;
+  try {
+    must(await db.from("app_records").update({location_id:fixture.ids.remote}).eq("id",asset.id));
+    await processScheduledRecords();
+    const badPlan=first(must(await db.from("app_records").select("data").eq("id",bad.id).single()));
+    const goodPlan=first(must(await db.from("app_records").select("data").eq("id",good.id).single()));
+    assert.equal(badPlan.data.next_due,due);
+    assert.notEqual(goodPlan.data.next_due,due);
+    const flagged=must(await db.from("app_events").select("id").eq("record_id",bad.id).eq("type","preventive_plan_needs_review"));
+    assert.equal(flagged?.length,1);
+  } finally {
+    must(await db.from("app_records").delete().eq("data->>preventive",good.id));
+    must(await db.from("app_records").delete().in("id",[bad.id,good.id]));
+    must(await db.from("app_records").delete().eq("id",asset.id));
+  }
+  console.log("✓ Invalid preventive context does not block valid scheduled work");
 }
 
 {

@@ -38,8 +38,10 @@ export async function recordDetails(profile:Profile,id:string) {
   const contactAllowed=!scope||!row.customer_id||(
     must(await db.rpc("app_property_contact_ids",{p_property:scope,p_customers:[row.customer_id]})) as string[]
   ).includes(row.customer_id);
+  let messageQuery=db.from("app_messages").select("*").eq("record_id",id);
+  if(scope)messageQuery=messageQuery.eq("context_location_id",scope);
   const [messageResult,paymentResult,creditResult] = await Promise.all([
-    !scope||contextValid&&contactAllowed?db.from("app_messages").select("*").eq("record_id",id).order("created_at",{ascending:false}).limit(20):
+    !scope||contextValid&&contactAllowed?messageQuery.order("created_at",{ascending:false}).limit(20):
       Promise.resolve({data:[],error:null}),
     db.from("app_payments").select("*").eq("record_id",id).order("created_at",{ascending:false}).limit(20),
     db.from("app_credit_uses").select("pass_id").eq("pass_id",id).eq("cycle",row.data.credit_cycle ?? 0),
@@ -216,23 +218,31 @@ export async function processScheduledRecords() {
       const interval = typeof row.data.interval_days === "number" ? row.data.interval_days : 30;
       const conversion = parent.conversion?.[0];
       if (!due || !conversion) continue;
-      const kind = conversion.target;
-      const id = stableUuid("recurrence:"+row.id+":"+due);
-      const existing = must(await db.from("app_records").select("id").eq("id",id).maybeSingle());
-      if (!existing) {
-        const entity = entityFor(kind);
-        const draft:RecordDraft = {id,kind,title:(row.title+" · "+due).slice(0,180),data:Object.fromEntries(
-          Object.entries(conversion.copy).map(([destination,source]) => [
-            destination,copiedValue(entity,destination,source === "$id" ? row.id : row.data[source]),
-          ]),
-        )};
-        const prepared = await prepareRecord(db,draft);
-        await writePrepared(db,prepared,undefined,{origin:"recurring"});
+      try {
+        const kind = conversion.target;
+        const id = stableUuid("recurrence:"+row.id+":"+due);
+        const existing = must(await db.from("app_records").select("id").eq("id",id).maybeSingle());
+        if (!existing) {
+          const entity = entityFor(kind);
+          const draft:RecordDraft = {id,kind,title:(row.title+" · "+due).slice(0,180),data:Object.fromEntries(
+            Object.entries(conversion.copy).map(([destination,source]) => [
+              destination,copiedValue(entity,destination,source === "$id" ? row.id : row.data[source]),
+            ]),
+          )};
+          const prepared = await prepareRecord(db,draft);
+          await writePrepared(db,prepared,undefined,{origin:"recurring"});
+        }
+        const nextDue = new Date(Date.parse(due+"T00:00:00Z")+86400000*interval).toISOString().slice(0,10);
+        const next = await prepareRecord(db,{kind:row.kind,title:row.title,version:row.version,data:{next_due:nextDue}},row);
+        await writePrepared(db,next,undefined,{origin:"schedule"});
+      } catch(error) {
+        if(!(error instanceof AppError)||!["RELATION","REFERENCE","NOT_FOUND","INPUT","STALE"].includes(error.code??""))throw error;
+        if(error.code==="STALE")continue;
+        const prior=must(await db.from("app_events").select("id").eq("record_id",row.id).eq("type","preventive_plan_needs_review")
+          .eq("detail->>due_on",due).limit(1).maybeSingle());
+        if(!prior)must(await db.from("app_events").insert({record_id:row.id,type:"preventive_plan_needs_review",
+          detail:{due_on:due,message:"Review the linked property, unit and asset before this plan runs."}}));
       }
-      const nextDue = new Date(Date.parse(due+"T00:00:00Z")+86400000*interval).toISOString().slice(0,10);
-      const next = await prepareRecord(db,{kind:row.kind,title:row.title,version:row.version,data:{next_due:nextDue}},row);
-      try { await writePrepared(db,next,undefined,{origin:"schedule"}); }
-      catch (error) { if (!(error instanceof AppError && error.code === "STALE")) throw error; }
     }
   }
 

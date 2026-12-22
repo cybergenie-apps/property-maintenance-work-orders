@@ -58,7 +58,7 @@ export async function queueUpdate(row:AppRecord,reason:string,receipt?:string,pr
 }
 
 export async function queueMaintenanceAlert(row:AppRecord) {
-  if (row.kind !== "request" || !row.location_id || !["Emergency","Urgent"].includes(stringValue(row.data.priority))) return;
+  if (row.kind !== "request" || row.version!==1 || !row.location_id || !["Emergency","Urgent"].includes(stringValue(row.data.priority))) return;
   const db = admin();
   const site = await recordById(db,row.location_id);
   const timezone = stringValue(site.data.timezone) || "America/Los_Angeles";
@@ -73,7 +73,7 @@ export async function queueMaintenanceAlert(row:AppRecord) {
     record_id:row.id,channel:"email",recipient,subject:row.data.priority + " maintenance request",
     body:row.title + " at " + site.title + ". Open the maintenance workspace to review it: " +
       appOrigin() + "/workspace?record=" + row.id,
-    dedup_key:"alert:"+row.id+":"+row.data.priority,
+    dedup_key:"alert:"+row.id+":public-intake",
     context_location_id:row.location_id,
   },{onConflict:"dedup_key",ignoreDuplicates:true}));
 }
@@ -183,12 +183,15 @@ export async function handleTwilioSms(request: Request) {
     }));
   }
   if (body.trim()) {
-    const match = must(await db.from("app_messages").select("record_id")
+    const match = must(await db.from("app_messages").select("record_id,context_location_id,context_customer_id,context_address")
       .eq("channel", "sms").eq("recipient", phone).in("status", ["sent", "delivered"])
       .order("created_at", { ascending: false }).limit(1).maybeSingle());
     if (match) {
       must(await db.from("app_messages").upsert({
         record_id: match.record_id,
+        context_location_id:match.context_location_id,
+        context_customer_id:match.context_customer_id,
+        context_address:match.context_address,
         channel: "sms",
         recipient: phone,
         subject: optedOut ? "SMS opt-out" : optedBackIn ? "SMS re-opt-in" : "Text reply",

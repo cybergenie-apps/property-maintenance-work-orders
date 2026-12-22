@@ -194,7 +194,8 @@ export async function prepareRecord(
   const location = entity.key === "location" ? previous?.location_id ?? null :
     occurrence?.location_id ?? referenceId(data.location) ?? parent?.location_id ?? unit?.location_id ??
     profileLocation ?? (entity.key === "customer" ? previous?.location_id ?? null : null);
-  const customer = referenceId(data.customer) ?? parent?.customer_id ?? (entity.key === "customer" ? null : previous?.customer_id ?? null);
+  const customer = referenceId(data.customer) ?? (parent ? parent.customer_id :
+    entity.key==="customer"||Object.hasOwn(input.data??{},"customer")?null:previous?.customer_id??null);
   const changedContext=!previous||previous.parent_id!==parentId||previous.customer_id!==customer||
     previous.location_id!==location||previous.data.unit!==data.unit;
   if(changedContext&&(

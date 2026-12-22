@@ -12,7 +12,7 @@ import { actor, appResponse, authClient, jsonBody, route, sameOrigin } from "@/l
 import { portalAction, portalRecord, portalView, publicCatalog, submitIntake } from "@/lib/intake";
 import { handleTwilioSms, handleTwilioStatus, processMessages, queueMaintenanceAlert, queueMessage, queueUpdate } from "@/lib/messages";
 import { handleTwilioVoice } from "@/lib/twilio";
-import { paymentPurposes, type Profile } from "@/lib/model";
+import { operatorLocation, paymentPurposes, type Profile } from "@/lib/model";
 import { exportRecords, fileDownload, importRecords, inviteTeam, processScheduledRecords, publishUpdates,
   recordDetails, shareRecord, teamDirectory, uploadFile } from "@/lib/operations";
 import { beginCheckout, completeDemoPayment, handleStripeWebhook, manageSubscription, refundPayment } from "@/lib/payments";
@@ -211,6 +211,7 @@ async function handlePost(request:Request, path:string[]) {
     }
     case "outbox/run": {
       assertOperator(profile);
+      if(operatorLocation(profile))throw new AppError("Installation-wide access is required to process the demo outbox.",403,"ACCESS");
       if (integrationsMode() !== "demo") throw new AppError("Scheduled processing is configured on the host.",403);
       return appResponse({...await processScheduledRecords(),...await processMessages()});
     }

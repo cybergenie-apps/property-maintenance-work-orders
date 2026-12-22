@@ -128,6 +128,7 @@ test("property managers can operate only within their assigned location",async (
   expect(await exported.text()).not.toContain("North location");
   const range=new URLSearchParams({from:"2026-01-01",through:"2026-01-31",location:fixture.ids.remote});
   expect((await page.request.get("/api/business-report?"+range)).status()).toBe(403);
+  expect((await page.request.post("/api/outbox/run",{data:{}})).status()).toBe(403);
   await page.getByRole("button",{name:"Team access",exact:true}).click();
   await expect(page.locator('select[name="role"] option')).toHaveText(["Staff","Vendor"]);
   await expect(page.locator('select[name="location"]')).toHaveValue(fixture.ids.site);
@@ -191,25 +192,42 @@ testWithGuest("customer links respect current record access",async ({page,guest}
   const freshView=await guest.request.get("/api/portal?token="+freshToken);
   expect(freshView.ok()).toBeTruthy();
   expect(await freshView.json()).toMatchObject({optionalReminders:false});
+  const updated=await change.json() as AppRecord;
+  const cleared=await page.request.post("/api/record",{data:{id:updated.id,kind:updated.kind,title:updated.title,
+    version:updated.version,data:{customer:null}}});
+  expect(cleared.ok()).toBeTruthy();
+  expect(await cleared.json()).toMatchObject({customer_id:null});
+  expect((await guest.request.get("/api/portal?token="+freshToken)).status()).toBe(404);
   await signIn(page,fixture.otherEmail);
   expect((await page.request.post("/api/share",{data:{id:row.id}})).status()).toBe(403);
 });
 
-testWithGuest("intake retries share one receipt and one notification",async ({guest})=>{
+testWithGuest("intake retries share one receipt and one notification set",async ({page,guest})=>{
   const {admin,must}=await import("../../lib/database");
   const db=admin();
+  const property=must(await db.from("app_records").select("data").eq("id",fixture.ids.site).single())!;
+  must(await db.from("app_records").update({data:{...property.data,email:"synthetic-alert@example.test",after_hours_email:"synthetic-alert@example.test"}}).eq("id",fixture.ids.site));
   const request={requestId:randomUUID(),mode:"ticket",offer:fixture.ids.offer,
-    name:"Synthetic repeat requester",email:uniqueEmail("repeat"),data:{description:"Check the light switch"}};
-  const replies=await Promise.all([guest.request.post("/api/intake",{data:request}),guest.request.post("/api/intake",{data:request})]);
-  expect(replies.every(reply=>reply.ok())).toBeTruthy();
-  const [first,second]=await Promise.all(replies.map(reply=>reply.json()));
-  expect(first).toEqual(second);
-  const retry=await guest.request.post("/api/intake",{data:request});
-  expect(await retry.json()).toEqual(first);
-  const grants=must(await db.from("app_portal_links").select("record_id").eq("record_id",first.id));
-  expect(grants).toHaveLength(2); // Receipt and the one queued notification.
-  const notices=must(await db.from("app_messages").select("id").eq("record_id",first.id));
-  expect(notices).toHaveLength(1);
+    name:"Synthetic repeat requester",email:uniqueEmail("repeat"),data:{description:"Check the light switch",priority:"Urgent"}};
+  try {
+    const replies=await Promise.all([guest.request.post("/api/intake",{data:request}),guest.request.post("/api/intake",{data:request})]);
+    expect(replies.every(reply=>reply.ok())).toBeTruthy();
+    const [first,second]=await Promise.all(replies.map(reply=>reply.json()));
+    expect(first).toEqual(second);
+    const retry=await guest.request.post("/api/intake",{data:request});
+    expect(await retry.json()).toEqual(first);
+    const grants=must(await db.from("app_portal_links").select("record_id").eq("record_id",first.id));
+    expect(grants).toHaveLength(2); // Receipt and the one queued notification.
+    expect(must(await db.from("app_messages").select("id").eq("record_id",first.id))).toHaveLength(2);
+    await signIn(page);
+    const row=must(await db.from("app_records").select("*").eq("id",first.id).single()) as AppRecord;
+    expect((await page.request.post("/api/record",{data:{id:row.id,kind:row.kind,title:row.title,
+      version:row.version,data:{priority:"Emergency"}}})).ok()).toBeTruthy();
+    expect((await guest.request.post("/api/intake",{data:request})).ok()).toBeTruthy();
+    expect(must(await db.from("app_messages").select("id").eq("record_id",first.id))).toHaveLength(2);
+  }finally{
+    must(await db.from("app_records").update({data:property.data}).eq("id",fixture.ids.site));
+  }
 });
 
 test("delayed customer and assignment notices follow current recipients",async ({page})=>{
@@ -217,18 +235,22 @@ test("delayed customer and assignment notices follow current recipients",async (
   const db=admin();
   await signIn(page);
   const response=await page.request.post("/api/record",{data:{kind:"ticket",title:"Synthetic notice",status:"new",
-    data:{location:fixture.ids.site,customer:fixture.ids.member,assignee:fixture.vendor}}});
+    data:{location:fixture.ids.remote,customer:fixture.ids.other,assignee:fixture.vendor}}});
   expect(response.ok()).toBeTruthy();
   const row=await response.json() as AppRecord;
   expect((await page.request.post("/api/message",{data:{id:row.id,channel:"email",subject:"Synthetic notice",body:"Synthetic update",link:false}})).ok()).toBeTruthy();
   expect((await page.request.post("/api/record",{data:{id:row.id,kind:row.kind,title:row.title,version:row.version,
-    data:{customer:fixture.ids.other,assignee:null}}})).ok()).toBeTruthy();
+    data:{location:fixture.ids.site,customer:fixture.ids.member,assignee:null}}})).ok()).toBeTruthy();
   const jobs=must(await db.from("app_messages").select("status,assignment_profile").eq("record_id",row.id))??[];
   expect(jobs).toHaveLength(3); // Status, manual email, assignment.
   expect(jobs.every(job=>job.status==="suppressed")).toBeTruthy();
   expect((await page.request.post("/api/message",{data:{id:row.id,channel:"email",subject:"Current notice",body:"Synthetic update",link:true}})).ok()).toBeTruthy();
   const current=must(await db.from("app_messages").select("status,recipient").eq("record_id",row.id).eq("subject","Current notice").single());
-  expect(current).toMatchObject({status:"queued",recipient:fixture.otherEmail});
+  expect(current).toMatchObject({status:"queued",recipient:fixture.guestEmail});
+  await signIn(page,fixture.managerEmail);
+  const details=await page.request.get("/api/record?id="+row.id);
+  expect(details.ok()).toBeTruthy();
+  expect((await details.json()).messages.map((job:{subject:string})=>job.subject)).toEqual(["Current notice"]);
 });
 
 test("availability errors can be retried without losing the request draft",async ({page})=>{
@@ -591,6 +613,10 @@ testWithGuest("labor settles on assignment loss and the worker can start new wor
   const costs=must(await db.from("app_records").select("id,location_id").in("id",stopped.map(item=>item.cost_id)))??[];
   expect(costs).toHaveLength(2);
   expect(costs.every(cost=>cost.location_id===fixture.ids.site)).toBeTruthy();
+  const workspace=await guest.request.get("/api/workspace");
+  const visible=(await workspace.json()).records as AppRecord[];
+  expect(visible.some(row=>costs.some(cost=>cost.id===row.id))).toBeFalsy();
+  expect((await guest.request.get("/api/record?id="+costs[0].id)).status()).toBe(404);
 });
 
 test("a procedure requires its own photo evidence and preserves the saved template",async ({page})=>{
