@@ -72,6 +72,22 @@ For a first install, create a new Supabase project. The migration files in `supa
 6. Confirm a staff login, an unrelated user's denied access, the main public-to-workspace workflow, and storage access before go-live. Use a test recipient you control and a test phone number with consent to verify your own provider accounts. A successful local test does not establish live provider delivery. Confirm Vercel logs for cron and use the record's Customer tools tab to see accepted or failed notifications.
 7. Follow the [recovery guide](RECOVERY.md) to back up the database and private attachments and rehearse a restore before upgrading. Rotate server secrets in the provider dashboards and the deployed environment. Keep preview and production keys separate.
 
+#### Existing installations
+
+Before upgrading, inventory the property assignments of managers and staff and verify that each account has the intended scope. A populated property assignment limits the account to that property. Review tenant, unit, occupancy, and work-order relationships with the property owner. Resolve historical exceptions with appropriate authorized records.
+
+Pause scheduled message processing during the upgrade window and take a coordinated database and attachment backup. The upgrade expires older customer links and suppresses pending messages whose recipient context cannot be verified. Authorized staff can share fresh links and send current updates after the upgrade. Check active labor timers and review entries requiring reconciliation in work-order activity. Verify these cases on a separate installation before scheduling the hosted upgrade.
+
+The worker checks the recipient before submitting each queued notification. A delivery already authorized and in progress at the time of a later account change can complete at the provider; review its recorded delivery outcome during reconciliation.
+
+The public request form currently applies a rolling allowance of 12 submissions per requester email within 15 minutes. Review hosting request limits and expected tenant volume, and configure the operator's chosen traffic controls before launch.
+
+#### Security and privacy review
+
+Document your tenant-data purpose and handling, access permissions, retention periods for requests, photos, contacts, financial information and communications, and how residents can exercise their applicable privacy rights. Confirm the applicable processor agreements, hosting region, notification consent, incident contact, and deletion/export procedures with the installation owner. Review access on role changes and at a documented interval. Retain the results of isolated backup and restore drills and review provider monitoring, authentication and integration settings before enabling live services.
+
+Session cookies are server-mediated, HttpOnly and SameSite=Lax, with Secure enabled for HTTPS installations. Verify sign-in, callback and logout at the intended origin. The browser policy blocks framing, plugin objects, unexpected document base URLs and external form submissions. A stricter script and resource policy requires a separate rendering and provider compatibility review. [Next.js content security policy](https://nextjs.org/docs/app/guides/content-security-policy).
+
 #### Configure Twilio
 
 1. Use a number you control in the Twilio account for this installation. Set the E.164 number in `TWILIO_PHONE_NUMBER` and its owning account SID in `TWILIO_ACCOUNT_SID`. For business texts, complete the applicable sender registration. For U.S. 10DLC, associate the number with the Messaging Service for the approved campaign. [Twilio sender registration](https://www.twilio.com/docs/messaging/compliance/a2p-10dlc)

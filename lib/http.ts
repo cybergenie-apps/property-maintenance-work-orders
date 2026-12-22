@@ -7,10 +7,13 @@ import { AppError } from "./validation";
 export async function authClient() {
   const {url,key} = publicConfig();
   const jar = await cookies();
-  return createServerClient(url,key,{cookies:{
-    getAll:() => jar.getAll(),
-    setAll:(entries) => entries.forEach(({name,value,options}) => jar.set(name,value,options)),
-  }});
+  return createServerClient(url,key,{
+    cookieOptions:{httpOnly:true,secure:new URL(appOrigin()).protocol==="https:",sameSite:"lax"},
+    cookies:{
+      getAll:() => jar.getAll(),
+      setAll:(entries) => entries.forEach(({name,value,options}) => jar.set(name,value,options)),
+    },
+  });
 }
 
 export async function actor() {

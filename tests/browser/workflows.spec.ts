@@ -172,6 +172,7 @@ testWithGuest("customer links respect current record access",async ({page,guest}
   const get=()=>guest.request.get("/api/portal?token="+token);
   expect((await get()).ok()).toBeTruthy();
   expect((await guest.request.post("/api/portal",{data:{token,command:"message",text:"Synthetic update"}})).ok()).toBeTruthy();
+  expect((await guest.request.post("/api/maintenance/preferences",{data:{token,enabled:true}})).ok()).toBeTruthy();
 
   const change=await page.request.post("/api/record",{data:{id:row.id,kind:"ticket",title:row.title,version:row.version,
     data:{customer:fixture.ids.other}}});
@@ -182,7 +183,9 @@ testWithGuest("customer links respect current record access",async ({page,guest}
   const fresh=await page.request.post("/api/share",{data:{id:row.id}});
   expect(fresh.ok()).toBeTruthy();
   const freshToken=(await fresh.json()).url.split("/").pop();
-  expect((await guest.request.get("/api/portal?token="+freshToken)).ok()).toBeTruthy();
+  const freshView=await guest.request.get("/api/portal?token="+freshToken);
+  expect(freshView.ok()).toBeTruthy();
+  expect(await freshView.json()).toMatchObject({optionalReminders:false});
   await signIn(page,fixture.otherEmail);
   expect((await page.request.post("/api/share",{data:{id:row.id}})).status()).toBe(403);
 });
@@ -243,6 +246,9 @@ test("availability errors can be retried without losing the request draft",async
 
 test("deep links fetch omitted work and sign-out failures permit retry",async ({page})=>{
   await signIn(page);
+  const sessionCookies=(await page.context().cookies()).filter(cookie=>cookie.name.includes("auth-token"));
+  expect(sessionCookies.length).toBeGreaterThan(0);
+  expect(sessionCookies.every(cookie=>cookie.httpOnly&&cookie.sameSite==="Lax")).toBeTruthy();
   await page.route("**/api/workspace",async route=>{
     const response=await route.fetch();
     const payload=await response.json();

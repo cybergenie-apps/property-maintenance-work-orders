@@ -2,6 +2,8 @@
 
 Keep a coordinated database backup and a copy of the objects in the private **app-files** bucket. Try the restore in a separate installation before treating a backup as usable. For a local rehearsal, use synthetic records and accounts.
 
+Agree with the operator on recovery time and recovery point objectives, the backup schedule and retention period, access to encrypted backup copies, and periodic restore practice. Record each rehearsal's revision, date, counts, access test results, restoration time and any exceptions in the installation's private operating records. Apply the approved privacy retention policy to backup copies as well.
+
 ## Capture a recovery point
 
 1. Choose a quiet window for database and file changes so both copies describe the same state. Record the app revision, source project reference, recovery time, and the number of application records and attachments.
