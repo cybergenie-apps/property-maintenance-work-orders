@@ -187,6 +187,42 @@ testWithGuest("customer links respect current record access",async ({page,guest}
   expect((await page.request.post("/api/share",{data:{id:row.id}})).status()).toBe(403);
 });
 
+testWithGuest("intake retries share one receipt and one notification",async ({guest})=>{
+  const {admin,must}=await import("../../lib/database");
+  const db=admin();
+  const request={requestId:randomUUID(),mode:"ticket",offer:fixture.ids.offer,
+    name:"Synthetic repeat requester",email:uniqueEmail("repeat"),data:{description:"Check the light switch"}};
+  const replies=await Promise.all([guest.request.post("/api/intake",{data:request}),guest.request.post("/api/intake",{data:request})]);
+  expect(replies.every(reply=>reply.ok())).toBeTruthy();
+  const [first,second]=await Promise.all(replies.map(reply=>reply.json()));
+  expect(first).toEqual(second);
+  const retry=await guest.request.post("/api/intake",{data:request});
+  expect(await retry.json()).toEqual(first);
+  const grants=must(await db.from("app_portal_links").select("record_id").eq("record_id",first.id));
+  expect(grants).toHaveLength(2); // Receipt and the one queued notification.
+  const notices=must(await db.from("app_messages").select("id").eq("record_id",first.id));
+  expect(notices).toHaveLength(1);
+});
+
+test("delayed customer and assignment notices follow current recipients",async ({page})=>{
+  const {admin,must}=await import("../../lib/database");
+  const db=admin();
+  await signIn(page);
+  const response=await page.request.post("/api/record",{data:{kind:"ticket",title:"Synthetic notice",status:"new",
+    data:{location:fixture.ids.site,customer:fixture.ids.member,assignee:fixture.vendor}}});
+  expect(response.ok()).toBeTruthy();
+  const row=await response.json() as AppRecord;
+  expect((await page.request.post("/api/message",{data:{id:row.id,channel:"email",subject:"Synthetic notice",body:"Synthetic update",link:false}})).ok()).toBeTruthy();
+  expect((await page.request.post("/api/record",{data:{id:row.id,kind:row.kind,title:row.title,version:row.version,
+    data:{customer:fixture.ids.other,assignee:null}}})).ok()).toBeTruthy();
+  const jobs=must(await db.from("app_messages").select("status,assignment_profile").eq("record_id",row.id));
+  expect(jobs).toHaveLength(3); // Status, manual email, assignment.
+  expect(jobs.every(job=>job.status==="suppressed")).toBeTruthy();
+  expect((await page.request.post("/api/message",{data:{id:row.id,channel:"email",subject:"Current notice",body:"Synthetic update",link:true}})).ok()).toBeTruthy();
+  const current=must(await db.from("app_messages").select("status,recipient").eq("record_id",row.id).eq("subject","Current notice").single());
+  expect(current).toMatchObject({status:"queued",recipient:fixture.otherEmail});
+});
+
 testWithGuest("category workflow from public form to a persisted outcome",async ({page,guest}) => {
   const email = uniqueEmail("public");
   const slug:string = definition.slug;

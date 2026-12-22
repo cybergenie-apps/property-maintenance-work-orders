@@ -9,7 +9,7 @@ import { AppError, e164, parse, uuid } from "./validation";
 
 export async function queueMessage(
   row: AppRecord,
-  input: {channel:"email"|"sms";subject:string;body:string;due?:string;link?:boolean;dedup?:string;expectedVisit?:string;expectedVisitAt?:string},
+  input: {channel:"email"|"sms";subject:string;body:string;due?:string;link?:boolean;dedup?:string;expectedVisit?:string;expectedVisitAt?:string;receipt?:string},
   profile?:Profile,
 ) {
   if (profile) {
@@ -37,18 +37,16 @@ export async function queueMessage(
       throw new AppError("SMS can contain up to 1,600 characters including the customer link and opt-out text.");
     }
   }
-  if (token) {
-    must(await db.rpc("app_issue_portal",{p_hash:tokenHash(token),p_record:row.id,p_version:row.version,
-      p_expires:new Date(Date.now()+30*86400000).toISOString(),p_actor:profile?.id??null}));
-  }
   const fields = {record_id:row.id,channel:input.channel,recipient,subject:input.subject,body:body.slice(0,4000),
     due_at:input.due ?? new Date().toISOString(),dedup_key:input.dedup ?? null,expected_visit:input.expectedVisit??null,expected_visit_at:input.expectedVisitAt??null};
-  if (input.dedup) must(await db.from("app_messages").upsert(fields,{onConflict:"dedup_key",ignoreDuplicates:true}));
-  else must(await db.from("app_messages").insert(fields));
-  return {status:"queued"};
+  const created=must(await db.rpc("app_enqueue_customer_message",{p_record:row.id,p_version:row.version,p_customer:row.customer_id,
+    p_location:row.location_id,p_address:input.channel==="email"?email:stringValue(contact.data.phone),p_message:fields,
+    p_hash:token?tokenHash(token):null,p_expires:token?new Date(Date.now()+30*86400000).toISOString():null,
+    p_actor:profile?.id??null,p_receipt:input.receipt?tokenHash(input.receipt):null}));
+  return {status:"queued",created:created===true};
 }
 
-export async function queueUpdate(row:AppRecord,reason:string) {
+export async function queueUpdate(row:AppRecord,reason:string,receipt?:string) {
   if (!row.customer_id) return;
   const db = admin();
   const contact = await recordById(db,row.customer_id);
@@ -56,7 +54,7 @@ export async function queueUpdate(row:AppRecord,reason:string) {
   await queueMessage(row,{
     channel:"email",subject:definition.title + " update",
     body:row.title + " is now " + labelFor(row.status).toLowerCase() + ".",link:true,
-    dedup:"status:"+row.id+":"+row.version+":"+reason,
+    dedup:receipt?"public-intake:"+row.id:"status:"+row.id+":"+row.version+":"+reason,receipt,
   });
 }
 
@@ -77,6 +75,7 @@ export async function queueMaintenanceAlert(row:AppRecord) {
     body:row.title + " at " + site.title + ". Open the maintenance workspace to review it: " +
       appOrigin() + "/workspace?record=" + row.id,
     dedup_key:"alert:"+row.id+":"+row.data.priority,
+    context_location_id:row.location_id,
   },{onConflict:"dedup_key",ignoreDuplicates:true}));
 }
 
@@ -106,6 +105,7 @@ async function deliver(job: MessageRow): Promise<Delivery | null> {
       return {status:"suppressed",id:null};
     }
   }
+  if(!must(await db.rpc("app_can_deliver_message",{p_job:job.id,p_attempts:job.attempts})))return {status:"suppressed",id:null};
   const mode = integrationsMode();
   if (mode === "demo") return {status:"simulated",id:"local-"+job.id};
   if (mode !== "live") return {status:"suppressed",id:null};

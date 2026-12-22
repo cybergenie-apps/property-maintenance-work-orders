@@ -86,6 +86,12 @@ function inputValue(value: unknown): FieldValue {
 export async function submitIntake(input: IntakeInput) {
   const db = admin();
   const mode = modeFor(input.mode);
+  const fingerprint = createHmac("sha256",linkSecret()).update(input.email).digest("hex");
+  const token = createHmac("sha256",linkSecret()).update(input.requestId + ":" + fingerprint).digest("base64url");
+  const result=(row:AppRecord)=>({row,token,saved:{portal:"/portal/"+token,status:row.status,id:row.id}});
+  const found=must(await db.rpc("app_find_intake",{p_key:input.requestId,p_bucket:fingerprint,p_hash:tokenHash(token)})) as AppRecord|AppRecord[]|null;
+  const existing=Array.isArray(found)?found[0]:found;
+  if(existing?.id)return result(existing);
   const entity = entityFor(mode.kind);
   const data = Object.fromEntries(Object.entries(input.data).filter(([key]) => mode.fields.includes(key)));
   const offer = input.offer ? await recordById(db,input.offer) : null;
@@ -160,8 +166,6 @@ export async function submitIntake(input: IntakeInput) {
   if (mode.kind === "pass" && offer?.amount_cents === 0) status = "active";
   const rawTitle = input.title || (offer ? (mode.title ?? entity.label) + " · " + offer.title : entity.label + " from " + input.name);
   const title = rawTitle.slice(0,180);
-  const fingerprint = createHmac("sha256",linkSecret()).update(input.email).digest("hex");
-  const token = createHmac("sha256",linkSecret()).update(input.requestId + ":" + fingerprint).digest("base64url");
   const phone = input.phone ? e164(input.phone) : "";
   if (input.phone && !phone) throw new AppError("Enter a valid phone number with country code.");
   if (input.smsConsent && !phone) throw new AppError("Enter a mobile number to receive text updates.");
@@ -182,7 +186,7 @@ export async function submitIntake(input: IntakeInput) {
       row = await run("waitlisted");
     } else throw error;
   }
-  return {portal:"/portal/"+token,status:row.status,id:row.id};
+  return result(row);
 }
 
 export async function portalView(db: AdminClient, row: AppRecord): Promise<PortalView> {

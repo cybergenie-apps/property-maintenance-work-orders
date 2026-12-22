@@ -53,9 +53,9 @@ export async function scheduleMaintenanceReminders() {
     if(must(await db.from("app_messages").select("id").eq("dedup_key",key).maybeSingle()))continue;
     const starts=new Intl.DateTimeFormat("en-US",{dateStyle:"full",timeStyle:"short",timeZone:stringValue(property.data.timezone)||defaultZone})
       .format(new Date(order.starts_at));
-    await queueMessage(parent,{channel:"email",subject:"Upcoming maintenance visit",body:order.title+" is scheduled for "+starts+".",
+    const queued=await queueMessage(parent,{channel:"email",subject:"Upcoming maintenance visit",body:order.title+" is scheduled for "+starts+".",
       link:true,dedup:key,expectedVisit:order.id,expectedVisitAt:order.starts_at});
-    reminders++;
+    if(queued.created)reminders++;
   }
   return reminders;
 }
