@@ -3,7 +3,7 @@ import { maintenanceWorkTypes } from "./work-types";
 import { propertyForm,validatePropertyAnswers } from "./property-forms";
 import { createHash, createHmac, randomBytes, randomUUID } from "node:crypto";
 import type { Intake, AppRecord, FieldValue, Profile, PublicOffer, PortalView, RecordData } from "./model";
-import { labelFor, numberValue, stringValue } from "./model";
+import { labelFor, linkedWorkMatches, numberValue, stringValue } from "./model";
 import { admin, first, must, type AdminClient } from "./database";
 import { assertReader, copiedValue, definition, entityFor, prepareRecord, recordById, writePrepared } from "./records";
 import { AppError, e164, type IntakeInput } from "./validation";
@@ -43,7 +43,7 @@ export async function publicCatalog() {
       ? must(await db.from("app_records").select("id,data").eq("kind","location").in("id",locationIds))??[]:[];
     const questionMap=new Map(locations.map(row=>[row.id,JSON.stringify(propertyForm(row.data.request_questions))]));
     const typesByProperty=new Map(locations.map(row=>[row.id,maintenanceWorkTypes(row.data.work_types)]));
-    catalog[mode.key] = rows.map((row) => ({
+    catalog[mode.key] = rows.filter(row=>mode.catalog!=="unit"||!!row.location_id).map((row) => ({
       id:row.id,title:row.title,starts_at:row.starts_at,ends_at:row.ends_at,description:stringValue(row.data.description) || null,
       amount_cents:row.amount_cents,detail:{...Object.fromEntries(
         [...mode.catalogFields ?? [],"activity","timezone"].filter((key) => row.data[key] !== undefined).map((key) => [key,row.data[key]]),
@@ -130,7 +130,9 @@ export async function submitIntake(input: IntakeInput) {
     data.expires_on = new Date(Date.now() + numberValue(offer.data.duration) * 86400000).toISOString().slice(0,10);
   }
   let requestForm:RecordData={};
-  if (mode.kind === "request" && offer?.location_id) {
+  if (mode.kind === "request") {
+    if (!offer?.location_id) throw new AppError("Choose an available property and unit.",409,"OFFER");
+    data.location=offer.location_id;
     const property = await recordById(db,offer.location_id);
     const questions=propertyForm(property.data.request_questions);
     const supplied=input.data.request_schema;
@@ -206,7 +208,7 @@ export async function portalView(db: AdminClient, row: AppRecord): Promise<Porta
   }
   data.timezone = row.data.timezone ?? null;
   data.payment_status = row.data.payment_status ?? null;
-  const work = row.kind==="request" ? must(await db.from("app_records").select("title,status,starts_at,data")
+  const work = row.kind==="request" ? must(await db.from("app_records").select("*")
     .eq("kind","ticket").eq("parent_id",row.id).order("created_at")) as AppRecord[] : [];
   const preferences=["request","ticket"].includes(row.kind)?await contactPreference(db,row.id):null;
   return {
@@ -214,7 +216,7 @@ export async function portalView(db: AdminClient, row: AppRecord): Promise<Porta
       optionalReminders:preferences?.reminders??false,feedbackEligible:["completed","closed","resolved"].includes(row.status),
       feedbackRating:preferences?.rating??null,
     }:{}),
-    linkedWork:work.map(item=>({title:item.title,status:item.status,starts_at:item.starts_at,
+    linkedWork:work.filter(item=>linkedWorkMatches(row,item)).map(item=>({title:item.title,status:item.status,starts_at:item.starts_at,
       resolution:stringValue(item.data.resolution || item.data.public_update)})),
     id:row.id,kind:row.kind,title:row.title,status:expired ? "expired" : row.status,amount_cents:row.amount_cents,
     paid_cents:numberValue(row.data.paid_cents),hold_until:row.hold_until,starts_at:row.starts_at,ends_at:row.ends_at,data,

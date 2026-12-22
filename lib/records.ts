@@ -161,11 +161,13 @@ export async function prepareRecord(
     assertManager(profile);
   if (entity.key === "coupon" && data.code) data.code = stringValue(data.code).trim().toUpperCase();
   const references = await referenceRecords(db,entity,data);
-  const previousRefIds = new Set(Object.values(previous?.data ?? {}).flatMap((value) =>
-    typeof value === "string" ? [value] : valueArray(value)));
+  const previousRefIds = new Set(entity.fields.filter(field=>field.target).flatMap(field=>{
+    const value=previous?.data[field.key];
+    return typeof value==="string"?[value]:valueArray(value);
+  }));
   for (const link of references.values()) {
     if (link.status === "archived" && !previousRefIds.has(link.id)) throw new AppError("A selected item is archived.");
-    if (profileLocation && (link.kind === "location" ? link.id !== profileLocation :
+    if (profileLocation && link.kind !== "customer" && (link.kind === "location" ? link.id !== profileLocation :
       link.location_id && link.location_id !== profileLocation)) {
       throw new AppError("Choose records at your assigned location.",403,"ACCESS");
     }
@@ -175,12 +177,36 @@ export async function prepareRecord(
   const occurrence = reserve?.occurrence ? references.get(stringValue(data[reserve.occurrence])) : undefined;
   const parentId = entity.parent ? referenceId(data[entity.parent]) : null;
   const parent = parentId ? references.get(parentId) : undefined;
+  if (entity.key === "ticket" && parent?.kind === "request" && !data.unit && parent.data.unit) {
+    data.unit = parent.data.unit;
+  }
+  const unit = references.get(stringValue(data.unit));
   const location = entity.key === "location" ? previous?.location_id ?? null :
-    occurrence?.location_id ?? referenceId(data.location) ?? parent?.location_id ??
+    occurrence?.location_id ?? referenceId(data.location) ?? parent?.location_id ?? unit?.location_id ??
     profileLocation ?? (entity.key === "customer" ? previous?.location_id ?? null : null);
   const customer = referenceId(data.customer) ?? parent?.customer_id ?? (entity.key === "customer" ? null : previous?.customer_id ?? null);
+  const changedContext=!previous||previous.parent_id!==parentId||previous.customer_id!==customer||
+    previous.location_id!==location||previous.data.unit!==data.unit;
+  if(changedContext&&(
+    unit&&unit.location_id!==location ||
+    entity.key==="ticket"&&parent&&(parent.location_id!==location||parent.customer_id!==customer||
+      !!parent.data.unit&&parent.data.unit!==data.unit) ||
+    entity.key==="work_cost"&&parent&&(parent.location_id!==location||!!customer&&customer!==parent.customer_id) ||
+    entity.key==="occupancy"&&parent&&parent.location_id!==location
+  ))throw new AppError("Choose linked records with matching property and tenant context.",409,"RELATION");
+  for(const field of ["asset","preventive","vendor","team","procedure"]) {
+    const link=references.get(stringValue(data[field]));
+    if(link?.location_id&&link.location_id!==location&&
+      (!previous||previous.data[field]!==data[field]||previous.location_id!==location)) {
+      throw new AppError("Choose linked records at the same property.",409,"RELATION");
+    }
+  }
   if (profileLocation && entity.key !== "location" && location !== profileLocation) {
     throw new AppError("Choose your assigned location.",403,"ACCESS");
+  }
+  if (profileLocation && customer && (!previous || customer !== previous.customer_id || location !== previous.location_id)) {
+    const allowed=must(await db.rpc("app_property_contact_ids",{p_property:profileLocation,p_customers:[customer]})) as string[];
+    if(!allowed.includes(customer))throw new AppError("Choose a tenant associated with your assigned property.",403,"ACCESS");
   }
   if (location && entity.fields.some((field) => field.key === "location")) {
     data.location = location;

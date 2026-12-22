@@ -1,7 +1,7 @@
 "use client";
 import { useEffect,useRef,useState } from "react";
 import type { AppRecord } from "@/lib/model";
-import { numberValue } from "@/lib/model";
+import { numberValue,workCostMatches } from "@/lib/model";
 import { displayDate,Failure,Money,messageOf,requestJson } from "./ui";
 
 type Timer={id:string;started_at:string;stopped_at:string|null};
@@ -28,7 +28,7 @@ export function MaintenanceClock({record,records,zone,showCosts,reload}:{
       await reload();
     }catch(error){setError(messageOf(error));}finally{setBusy(false);}
   }
-  const costs=records.filter(row=>row.kind==="work_cost"&&row.parent_id===record.id&&row.status==="posted");
+  const costs=records.filter(row=>workCostMatches(record,row)&&row.status==="posted");
   const total=costs.reduce((sum,row)=>sum+row.amount_cents,0);
   const approved=numberValue(record.data.approved_amount_cents);
   return <section className="panel-gap pad-divider"><h3>Labor timer</h3>

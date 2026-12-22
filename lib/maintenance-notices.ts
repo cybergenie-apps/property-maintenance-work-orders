@@ -2,7 +2,7 @@ import { z } from "zod";
 import { admin,must,type AdminClient } from "./database";
 import { portalRecord } from "./intake";
 import { queueMessage } from "./messages";
-import { numberValue,stringValue,type AppRecord,type MessageRow } from "./model";
+import { linkedWorkMatches,numberValue,stringValue,type AppRecord,type MessageRow } from "./model";
 import { defaultZone,recordById } from "./records";
 import { AppError,parse } from "./validation";
 
@@ -27,7 +27,7 @@ export async function verifyMaintenanceReminder(db:AdminClient,job:MessageRow) {
   const [order,recipient]=await Promise.all([recordById(db,job.expected_visit),recordById(db,job.record_id)]);
   if(!order.location_id || !recipient.customer_id || !order.starts_at || order.status!=="scheduled" ||
     Date.parse(order.starts_at)!==Date.parse(job.expected_visit_at) || Date.parse(order.starts_at)<=Date.now() ||
-    !order.data.preventive || !(order.id===recipient.id || order.parent_id===recipient.id))return false;
+    !order.data.preventive || !(order.id===recipient.id || linkedWorkMatches(recipient,order)))return false;
   const [property,contact,preferences]=await Promise.all([
     recordById(db,order.location_id),recordById(db,recipient.customer_id),contactPreference(db,recipient.id),
   ]);
@@ -46,6 +46,7 @@ export async function scheduleMaintenanceReminders() {
     const hours=numberValue(property.data.preventive_reminder_hours);
     if(!hours||Date.parse(order.starts_at)-clock>hours*3600000)continue;
     const parent=order.parent_id?await recordById(db,order.parent_id):order;
+    if(parent.id!==order.id&&!linkedWorkMatches(parent,order))continue;
     const preferences=await contactPreference(db,parent.id);
     if(preferences?.reminders!==true||!parent.customer_id)continue;
     const contact=await recordById(db,parent.customer_id);

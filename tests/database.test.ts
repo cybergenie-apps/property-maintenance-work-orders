@@ -40,6 +40,18 @@ assert.ok((await manager.rpc("app_write_record",{p_actor:fixture.manager,p_role:
 console.log("✓ Migrations, authentication, row access, and restricted RPCs");
 
 {
+  const parent=first(must(await db.from("app_records").insert({kind:"request",title:"Synthetic request boundary",status:"accepted",
+    location_id:fixture.ids.site,customer_id:fixture.ids.member,data:{unit:fixture.ids.offer}}).select("id").single()));
+  const result=await db.from("app_records").insert({kind:"ticket",title:"Synthetic unrelated work",status:"new",
+    location_id:fixture.ids.remote,parent_id:parent.id,customer_id:fixture.ids.other,data:{unit:fixture.ids.otherUnit}});
+  assert.match(result.error?.message??"",/RELATION:/);
+  const cost=await db.from("app_records").insert({kind:"work_cost",title:"Synthetic unrelated cost",status:"posted",
+    location_id:fixture.ids.remote,parent_id:fixture.ids.primary});
+  assert.match(cost.error?.message??"",/RELATION:/);
+  console.log("✓ Work and cost relationship integrity");
+}
+
+{
   const phone = "+14155550116";
   const initialStop = "2026-11-27T10:00:00Z";
   const event = (active:boolean, occurredAt:string|null) => ({

@@ -257,3 +257,14 @@ export function canView(profile: Profile, record: AppRecord) {
     (record.assignee_id === profile.id || record.kind==="ticket" && valueArray(record.data.helper_ids).includes(profile.id));
   return !!profile.customer_id && (record.id === profile.customer_id || record.customer_id === profile.customer_id);
 }
+
+export function linkedWorkMatches(request: AppRecord, work: AppRecord) {
+  return work.kind === "ticket" && request.kind === "request" && work.parent_id === request.id &&
+    work.location_id === request.location_id && work.customer_id === request.customer_id &&
+    (!request.data.unit || request.data.unit === work.data.unit);
+}
+
+export function workCostMatches(order: AppRecord, cost: AppRecord) {
+  return cost.kind === "work_cost" && order.kind === "ticket" && cost.parent_id === order.id &&
+    cost.location_id === order.location_id && (!cost.customer_id || cost.customer_id === order.customer_id);
+}

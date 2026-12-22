@@ -134,6 +134,32 @@ test("property managers can operate only within their assigned location",async (
   expect((await page.request.post("/api/team",{data:{...invitation,location:fixture.ids.site}})).status()).toBe(409);
 });
 
+testWithGuest("new requests and related work stay in their property context",async ({page,guest})=>{
+  const saved=await guest.request.post("/api/intake",{data:{requestId:randomUUID(),mode:"ticket",offer:fixture.ids.offer,
+    name:"Synthetic requester",email:fixture.otherEmail,data:{description:"Check an outlet"}}});
+  expect(saved.ok()).toBeTruthy();
+  const {id}=await saved.json() as {id:string};
+  await signIn(page,fixture.managerEmail);
+  const records=(await (await page.request.get("/api/workspace")).json()).records as AppRecord[];
+  const request=records.find(row=>row.id===id)!;
+  expect(request.customer_id).not.toBe(fixture.ids.other);
+  expect(records.find(row=>row.id===request.customer_id)?.location_id).toBe(fixture.ids.site);
+  expect((await page.request.get("/api/maintenance/account?id="+fixture.ids.other)).status()).toBe(404);
+  await signIn(page);
+  const draft={kind:"request",title:"Synthetic approved request",status:"accepted",
+    data:{location:fixture.ids.site,customer:fixture.ids.member,unit:fixture.ids.offer,description:"Check an outlet"}};
+  const accepted=await page.request.post("/api/record",{data:draft});
+  expect(accepted.ok()).toBeTruthy();
+  const parent=await accepted.json() as AppRecord;
+  const child={kind:"ticket",title:"Synthetic repair",status:"triaged",data:{request:parent.id}};
+  expect((await page.request.post("/api/record",{data:{...child,data:{...child.data,location:fixture.ids.remote,unit:fixture.ids.otherUnit}}})).ok()).toBeFalsy();
+  const linked=await page.request.post("/api/record",{data:child});
+  expect(linked.ok()).toBeTruthy();
+  const order=await linked.json() as AppRecord;
+  expect(order).toMatchObject({parent_id:parent.id,location_id:parent.location_id,customer_id:parent.customer_id,data:{unit:fixture.ids.offer}});
+  expect((await page.request.post("/api/record",{data:{kind:"work_cost",title:"Unrelated expense",data:{ticket:order.id,location:fixture.ids.remote}}})).ok()).toBeFalsy();
+});
+
 testWithGuest("category workflow from public form to a persisted outcome",async ({page,guest}) => {
   const email = uniqueEmail("public");
   const slug:string = definition.slug;

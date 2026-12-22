@@ -17,7 +17,11 @@ export async function tenantAccount(profile:Profile,id:string) {
   if(!["unit","customer"].includes(selected.kind))throw new AppError("Choose a tenant or suite.",404);
   if(selected.kind==="unit")assertReader(profile,selected);
   const byUnit=selected.kind==="unit";
-  const scope=operatorLocation(profile);
+  const scope=byUnit?selected.location_id:operatorLocation(profile);
+  if(!byUnit&&scope) {
+    const allowed=must(await db.rpc("app_property_contact_ids",{p_property:scope,p_customers:[id]})) as string[];
+    if(!allowed.includes(id))throw new AppError("This tenant could not be found.",404);
+  }
   let occupancyQuery=db.from("app_records").select("*").eq("kind","occupancy").order("data->>move_in",{ascending:false}).order("id");
   let workQuery=db.from("app_records").select("*").in("kind",["request","ticket"]).order("created_at",{ascending:false}).order("id");
   occupancyQuery=occupancyQuery.eq(byUnit?"parent_id":"customer_id",id);
@@ -27,14 +31,17 @@ export async function tenantAccount(profile:Profile,id:string) {
     workQuery=workQuery.eq("location_id",scope);
   }
   const [occupancyResult,workResult]=await Promise.all([occupancyQuery.limit(251),workQuery.limit(251)]);
-  const occupancy=(must(occupancyResult) as AppRecord[]).slice(0,250);
-  const work=(must(workResult) as AppRecord[]).slice(0,250);
-  if(!byUnit&&scope&&selected.location_id!==scope&&!occupancy.length&&!work.length) {
-    throw new AppError("This tenant could not be found.",404);
-  }
-  const contacts=byUnit?[...new Set([selected.customer_id,...occupancy.map(row=>row.customer_id),...work.map(row=>row.customer_id)]
+  let occupancy=(must(occupancyResult) as AppRecord[]).slice(0,250);
+  let work=(must(workResult) as AppRecord[]).slice(0,250);
+  let contacts=byUnit?[...new Set([selected.customer_id,...occupancy.map(row=>row.customer_id),...work.map(row=>row.customer_id)]
     .filter((value):value is string=>!!value))]:[selected.id];
-  const units=[...new Set(occupancy.map(row=>row.parent_id).filter((value):value is string=>!!value))];
+  if(byUnit&&scope&&contacts.length) {
+    contacts=must(await db.rpc("app_property_contact_ids",{p_property:scope,p_customers:contacts})) as string[];
+    work=work.filter(row=>!row.customer_id||contacts.includes(row.customer_id));
+    occupancy=occupancy.filter(row=>!!row.customer_id&&contacts.includes(row.customer_id));
+  }
+  const units=[...new Set([...occupancy.map(row=>row.parent_id),...work.map(row=>stringValue(row.data.unit))]
+    .filter((value):value is string=>!!value))];
   const properties=[...new Set([...occupancy,...work].map(row=>row.location_id).filter((value):value is string=>!!value))];
   const linked=new Map<string,AppRecord>();
   const ids=[...contacts,...units,...properties];
@@ -42,6 +49,14 @@ export async function tenantAccount(profile:Profile,id:string) {
     const batch=must(await db.from("app_records").select("*").in("id",ids.slice(offset,offset+100))) as AppRecord[];
     for(const item of batch)linked.set(item.id,item);
   }
+  occupancy=occupancy.filter(row=>{
+    const unit=linked.get(row.parent_id??"");
+    return unit?.kind==="unit"&&unit.location_id===row.location_id;
+  });
+  work=work.filter(row=>{
+    const unit=linked.get(stringValue(row.data.unit));
+    return !row.data.unit||unit?.kind==="unit"&&unit.location_id===row.location_id;
+  });
   const billable=work.filter(row=>row.kind==="ticket"&&row.data.billable===true).map(row=>row.id);
   const posted=new Map<string,number>();
   for(let offset=0;offset<billable.length;offset+=100) {
