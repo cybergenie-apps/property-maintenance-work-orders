@@ -38,11 +38,8 @@ export async function queueMessage(
     }
   }
   if (token) {
-    must(await db.from("app_portal_links").insert({
-      token_hash: tokenHash(token),
-      record_id: row.id,
-      expires_at: new Date(Date.now() + 30 * 86400000).toISOString(),
-    }));
+    must(await db.rpc("app_issue_portal",{p_hash:tokenHash(token),p_record:row.id,p_version:row.version,
+      p_expires:new Date(Date.now()+30*86400000).toISOString(),p_actor:profile?.id??null}));
   }
   const fields = {record_id:row.id,channel:input.channel,recipient,subject:input.subject,body:body.slice(0,4000),
     due_at:input.due ?? new Date().toISOString(),dedup_key:input.dedup ?? null,expected_visit:input.expectedVisit??null,expected_visit_at:input.expectedVisitAt??null};

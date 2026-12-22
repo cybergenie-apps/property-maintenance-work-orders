@@ -1,6 +1,6 @@
 import { z } from "zod";
 import { admin,must,type AdminClient } from "./database";
-import { portalRecord } from "./intake";
+import { portalRecord,tokenHash } from "./intake";
 import { queueMessage } from "./messages";
 import { linkedWorkMatches,numberValue,stringValue,type AppRecord,type MessageRow } from "./model";
 import { defaultZone,recordById } from "./records";
@@ -16,10 +16,8 @@ export async function tenantPreferences(input:unknown) {
   const row=await portalRecord(db,form.token);
   if(!["request","ticket"].includes(row.kind))throw new AppError("This request does not have preferences.",404);
   if(form.rating && !["completed","closed","resolved"].includes(row.status))throw new AppError("Feedback is available after completion.");
-  if(form.enabled!==undefined)must(await db.from("app_maintenance_preferences").upsert({record_id:row.id,reminders:form.enabled}));
-  if(form.rating) {
-    must(await db.from("app_maintenance_preferences").upsert({record_id:row.id,rating:form.rating,feedback:form.feedback??""}));
-  }
+  must(await db.rpc("app_portal_preferences",{p_hash:tokenHash(form.token),p_record:row.id,p_version:row.version,
+    p_enabled:form.enabled??null,p_rating:form.rating??null,p_feedback:form.feedback??""}));
   return {message:form.rating?"Feedback recorded.":"Visit reminder preference saved."};
 }
 export async function verifyMaintenanceReminder(db:AdminClient,job:MessageRow) {

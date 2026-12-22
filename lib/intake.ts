@@ -5,7 +5,7 @@ import { createHash, createHmac, randomBytes, randomUUID } from "node:crypto";
 import type { Intake, AppRecord, FieldValue, Profile, PublicOffer, PortalView, RecordData } from "./model";
 import { labelFor, linkedWorkMatches, numberValue, stringValue } from "./model";
 import { admin, first, must, type AdminClient } from "./database";
-import { assertReader, copiedValue, definition, entityFor, prepareRecord, recordById, writePrepared } from "./records";
+import { assertOperator, assertReader, copiedValue, definition, entityFor, prepareRecord, recordById } from "./records";
 import { AppError, e164, type IntakeInput } from "./validation";
 import { allowedPayments } from "./payment-rules";
 
@@ -63,21 +63,18 @@ export async function publicCatalog() {
 
 export async function portalRecord(db: AdminClient, token: string) {
   if (!/^[A-Za-z0-9_-]{32,128}$/.test(token)) throw new AppError("This link is missing or expired.",404,"NOT_FOUND");
-  const link = must(await db.from("app_portal_links").select("record_id").eq("token_hash",tokenHash(token))
-    .gt("expires_at",new Date().toISOString()).maybeSingle()) as {record_id:string}|null;
-  if (!link) throw new AppError("This link is missing or expired. Ask the business for a new link.",404,"NOT_FOUND");
-  return recordById(db,link.record_id);
+  return first(must(await db.rpc("app_resolve_portal",{p_hash:tokenHash(token)})) as AppRecord|AppRecord[]);
 }
 
 export async function createPortalLink(profile: Profile, id: string) {
   const db = admin();
+  assertOperator(profile);
   const row = await recordById(db,id);
   assertReader(profile,row);
-  if (profile.role === "vendor") throw new AppError("A manager can share a customer link.",403,"ACCESS");
   if (entityFor(row.kind).section !== "operations") throw new AppError("Choose a workflow record to share.");
   const token = newToken();
   const expires = new Date(Date.now() + 30*86400000).toISOString();
-  must(await db.from("app_portal_links").insert({token_hash:tokenHash(token),record_id:row.id,expires_at:expires}));
+  must(await db.rpc("app_issue_portal",{p_hash:tokenHash(token),p_record:row.id,p_version:row.version,p_expires:expires,p_actor:profile.id}));
   return {url:"/portal/" + token,expires};
 }
 
@@ -237,13 +234,18 @@ export async function portalAction(token: string, command: "accept"|"cancel"|"wa
   const row = await portalRecord(db,token);
   const entity = entityFor(row.kind);
   const view = await portalView(db,row);
+  const permit={p_hash:tokenHash(token),p_record:row.id,p_version:row.version};
+  async function save(prepared:Awaited<ReturnType<typeof prepareRecord>>,event:RecordData) {
+    must(await db.rpc("app_portal_write",{...permit,p_row:prepared.row,p_resources:prepared.resources,
+      p_quantity:prepared.quantity,p_credit:prepared.credit,p_event:event}));
+  }
   if (command === "message" && view.canMessage && text.trim()) {
     if (row.kind === "reservation") {
       const prepared = await prepareRecord(db,{kind:"change_request",title:"Guest change · " + row.title.slice(0,150),
         data:{reservation:row.id,customer:row.customer_id,location:row.location_id,details:text}});
-      await writePrepared(db,prepared,undefined,{origin:"guest"});
+      await save(prepared,{origin:"guest"});
     } else {
-      must(await db.from("app_events").insert({record_id:row.id,type:"guest_message",detail:{message:text}}));
+      must(await db.rpc("app_portal_message",{...permit,p_message:text}));
     }
     return {message:"Your message was shared."};
   }
@@ -252,7 +254,7 @@ export async function portalAction(token: string, command: "accept"|"cancel"|"wa
       status:entity.guestAccept!.to,version:row.version},row);
     prepared.row.data.signed_name = text;
     prepared.row.data.signed_at = new Date().toISOString();
-    await writePrepared(db,prepared,undefined,{origin:"guest",signature:text});
+    await save(prepared,{origin:"guest",signature:text});
     return {message:labelFor(entity.guestAccept!.to) + "."};
   }
   if (command === "waiver" && view.canWaive && text.trim()) {
@@ -260,13 +262,13 @@ export async function portalAction(token: string, command: "accept"|"cancel"|"wa
       data:{waiver_signed:true}},row);
     prepared.row.data.waiver_name = text;
     prepared.row.data.waiver_at = new Date().toISOString();
-    await writePrepared(db,prepared,undefined,{origin:"guest",waiver:text});
+    await save(prepared,{origin:"guest",waiver:text});
     return {message:"Waiver recorded."};
   }
   if (command === "cancel" && view.canCancel) {
     const status = entity.states.includes("cancelled") ? "cancelled" : "archived";
     const prepared = await prepareRecord(db,{kind:row.kind,title:row.title,status,version:row.version},row);
-    await writePrepared(db,prepared,undefined,{origin:"guest",note:text});
+    await save(prepared,{origin:"guest",note:text});
     return {message:"Cancellation recorded. Any refund will be handled by the business."};
   }
   throw new AppError("This action is no longer available.",409,"STATUS");

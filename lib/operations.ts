@@ -4,7 +4,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { admin, first, integrationsMode, must } from "./database";
 import type { AppRecord, Charge, EventRow, FileRow, MessageRow, Profile, RecordDraft } from "./model";
 import { canView, isOperator, operatorLocation, stringValue } from "./model";
-import { createPortalLink, portalRecord, portalView } from "./intake";
+import { createPortalLink, portalRecord, portalView, tokenHash } from "./intake";
 import { assertManager, assertOperator, assertReader, copiedValue, definition, entityFor, prepareRecord, recordById, writePrepared } from "./records";
 import { AppError, draftSchema, fieldToDraft, parse } from "./validation";
 import { csvCell, readCsv } from "./csv";
@@ -106,6 +106,12 @@ export async function uploadFile(file:File,id:string|undefined,profile:Profile|u
   const key = row.id + "/" + randomUUID();
   const filename = file.name.replace(/[^a-zA-Z0-9._ -]/g,"_").slice(0,120) || "attachment";
   must(await db.storage.from("app-files").upload(key,bytes,{contentType:mime,upsert:false}));
+  if (token) {
+    const result=await db.rpc("app_portal_attachment",{p_hash:tokenHash(token),p_record:row.id,p_version:row.version,
+      p_path:key,p_filename:filename,p_mime:mime});
+    if(result.error)await db.storage.from("app-files").remove([key]);
+    return {id:must(result) as string};
+  }
   const result = await db.from("app_files").insert({record_id:row.id,path:key,filename,mime,procedure_step:procedureKey}).select("id").single();
   if (result.error) await db.storage.from("app-files").remove([key]);
   return must(result);

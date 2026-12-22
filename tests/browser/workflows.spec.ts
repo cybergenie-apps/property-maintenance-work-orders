@@ -160,6 +160,33 @@ testWithGuest("new requests and related work stay in their property context",asy
   expect((await page.request.post("/api/record",{data:{kind:"work_cost",title:"Unrelated expense",data:{ticket:order.id,location:fixture.ids.remote}}})).ok()).toBeFalsy();
 });
 
+testWithGuest("customer links respect current record access",async ({page,guest})=>{
+  await signIn(page);
+  const created=await page.request.post("/api/record",{data:{kind:"ticket",title:"Synthetic customer link",status:"new",
+    data:{customer:fixture.ids.member,location:fixture.ids.site,unit:fixture.ids.offer}}});
+  expect(created.ok()).toBeTruthy();
+  const row=await created.json() as AppRecord;
+  const share=await page.request.post("/api/share",{data:{id:row.id}});
+  expect(share.ok()).toBeTruthy();
+  const token=(await share.json()).url.split("/").pop() as string;
+  const get=()=>guest.request.get("/api/portal?token="+token);
+  expect((await get()).ok()).toBeTruthy();
+  expect((await guest.request.post("/api/portal",{data:{token,command:"message",text:"Synthetic update"}})).ok()).toBeTruthy();
+
+  const change=await page.request.post("/api/record",{data:{id:row.id,kind:"ticket",title:row.title,version:row.version,
+    data:{customer:fixture.ids.other}}});
+  expect(change.ok()).toBeTruthy();
+  expect((await get()).status()).toBe(404);
+  expect((await guest.request.post("/api/portal",{data:{token,command:"cancel"}})).status()).toBe(404);
+  expect((await guest.request.post("/api/maintenance/preferences",{data:{token,enabled:true}})).status()).toBe(404);
+  const fresh=await page.request.post("/api/share",{data:{id:row.id}});
+  expect(fresh.ok()).toBeTruthy();
+  const freshToken=(await fresh.json()).url.split("/").pop();
+  expect((await guest.request.get("/api/portal?token="+freshToken)).ok()).toBeTruthy();
+  await signIn(page,fixture.otherEmail);
+  expect((await page.request.post("/api/share",{data:{id:row.id}})).status()).toBe(403);
+});
+
 testWithGuest("category workflow from public form to a persisted outcome",async ({page,guest}) => {
   const email = uniqueEmail("public");
   const slug:string = definition.slug;
