@@ -394,12 +394,18 @@ testWithGuest("category workflow from public form to a persisted outcome",async 
     await contact(guest,"Avery Tenant",email);
     await guest.getByLabel("What needs attention",{exact:true}).fill("The door won’t latch.");
     await guest.getByLabel("Photo (optional)",{exact:true}).setInputFiles("public/cyber-genie.png");
+    const receipt=guest.waitForResponse(response=>new URL(response.url()).pathname==="/api/intake"&&response.request().method()==="POST");
     await guest.getByRole("button",{name:"Submit maintenance request",exact:true}).click();
+    const savedResponse=await receipt;
+    expect(savedResponse.ok()).toBeTruthy();
+    const submitted=await savedResponse.json() as {id:string};
     await expect(guest).toHaveURL(/\/portal\//);
     const portal = guest.url();
     const title = "Maintenance request · Suite 204 · Executive office";
     await signIn(page);
-    await chooseRow(page,"request",title);
+    await page.getByTestId("nav-request").click();
+    await page.getByRole("button",{name:title+" Avery Tenant",exact:true}).click();
+    await expect(dialog(page).getByRole("heading",{name:title,exact:true})).toBeVisible();
     await dialog(page).getByRole("button",{name:"Activity",exact:true}).click();
     await expect(dialog(page).getByRole("link",{name:"cyber-genie.png"})).toBeVisible();
     await page.screenshot({path:"artifacts/request-activity.png",animations:"disabled",fullPage:true});
@@ -408,6 +414,7 @@ testWithGuest("category workflow from public form to a persisted outcome",async 
     await save(page,"Save changes");
     await dialog(page).getByLabel("Status",{exact:true}).selectOption("accepted");
     const intake=await save(page,"Save changes");
+    expect(intake.id).toBe(submitted.id);
     await dialog(page).getByRole("button",{name:"Create linked work order"}).click();
     const createdOrder = await save(page,"Create work order");
     await page.goto("/workspace?record="+createdOrder.id);
