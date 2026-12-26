@@ -52,6 +52,43 @@ if (definition.slug === "tenant-maintenance") {
     assert.equal((await request(fixture.otherUser)).customer_id,null);
     const unrelated = await db.from("app_records").update({customer_id:fixture.ids.other}).eq("id",unverified.id);
     assert.match(unrelated.error?.message ?? "",/^TENANT_LINK:/);
+    const ticket = first(must(await db.from("app_records").insert({
+      kind:"ticket",title:"Synthetic linked work",status:"new",location_id:fixture.ids.site,
+      parent_id:unverified.id,customer_id:fixture.ids.other,
+    }).select("*").single()) as AppRecord | null);
+    created.add(ticket.id);
+    assert.equal(ticket.customer_id,null,"Work stays unlinked until the request has a verified tenant.");
+    must(await db.from("app_records").update({customer_id:fixture.ids.member}).eq("id",unverified.id));
+    const workTenant = async () => must(await db.from("app_records").select("customer_id").eq("id",ticket.id).single())?.customer_id;
+    assert.equal(await workTenant(),fixture.ids.member);
+    must(await db.from("app_records").update({customer_id:null}).eq("id",unverified.id));
+    assert.equal(await workTenant(),null);
+
+    const unit = first(must(await db.from("app_records").insert({
+      kind:"unit",title:"Synthetic vacated suite",status:"active",location_id:fixture.ids.site,
+      customer_id:fixture.ids.member,data:{unit_type:"Executive suite"},
+    }).select("id").single()));
+    created.add(unit.id);
+    const occupancy = first(must(await db.from("app_records").insert({
+      kind:"occupancy",title:"Synthetic ended occupancy",status:"ended",location_id:fixture.ids.site,
+      parent_id:unit.id,customer_id:fixture.ids.member,data:{move_in:"2024-01-01",move_out:"2025-01-01"},
+    }).select("id").single()));
+    created.add(occupancy.id);
+    assert.equal((await request(fixture.memberUser,randomUUID(),unit.id)).customer_id,null,
+      "An ended lease supersedes a stale unit assignment.");
+
+    const legacy = first(must(await db.from("app_records").insert({
+      kind:"request",title:"Synthetic legacy request",status:"new",location_id:fixture.ids.site,
+      customer_id:fixture.ids.member,data:{unit:fixture.ids.offer},
+    }).select("id").single()));
+    created.add(legacy.id);
+    must(await db.from("app_intake").insert({id:randomUUID(),bucket:requestKey,record_id:legacy.id}));
+    const legacyChange = await db.from("app_records").update({customer_id:fixture.ids.other}).eq("id",legacy.id);
+    assert.match(legacyChange.error?.message ?? "",/^TENANT_LINK:/);
+    assert.ok((await guest.rpc("app_request_tenants",{
+      p_unit:fixture.ids.offer,p_property:fixture.ids.site,p_timezone:"America/Los_Angeles",
+    })).error,"Tenant choice data stays behind the workspace API.");
+
   } finally {
     if (created.size) must(await db.from("app_records").delete().in("id",[...created]));
   }

@@ -32,7 +32,12 @@ export async function recordDetails(profile:Profile,id:string) {
     db.from("app_credit_uses").select("pass_id").eq("pass_id",id).eq("cycle",row.data.credit_cycle ?? 0),
   ]);
   const feedback=["request","ticket"].includes(row.kind)?await contactPreference(db,row.id):null;
-  return {files,events,feedback,messages:must(messageResult) as MessageRow[],
+  const publicIntake = row.kind === "request" && must(await db.from("app_intake").select("id")
+    .eq("record_id",id).limit(1).maybeSingle());
+  const requestTenants = publicIntake ? must(await db.rpc("app_request_tenants",{
+    p_unit:row.data.unit ?? null,p_property:row.location_id,p_timezone:row.data.timezone ?? null,
+  })) as {id:string;title:string}[] : null;
+  return {files,events,feedback,requestTenants,messages:must(messageResult) as MessageRow[],
     payments:must(paymentResult) as Charge[],creditsUsed:(must(creditResult) as unknown[]).length};
 }
 
@@ -230,7 +235,7 @@ export async function processScheduledRecords() {
 
 export async function publishUpdates(row:AppRecord,previous:AppRecord|undefined) {
   const eventKinds = definition.slug === "tenant-maintenance" ? ["request","ticket"] : ["event","job","reservation","enrollment"];
-  if (previous?.status !== row.status && row.customer_id && eventKinds.includes(row.kind)) {
+  if (previous?.status !== row.status && eventKinds.includes(row.kind)) {
     try { await queueUpdate(row,"status"); }
     catch (error) {
       console.warn("Could not queue status notification", {name:error instanceof Error ? error.name : "unknown"});

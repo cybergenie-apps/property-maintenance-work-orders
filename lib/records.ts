@@ -173,7 +173,9 @@ export async function prepareRecord(
   const parent = parentId ? references.get(parentId) : undefined;
   const location = occurrence?.location_id ?? referenceId(data.location) ?? parent?.location_id ??
     (profileLocation || null);
-  const customer = referenceId(data.customer) ?? parent?.customer_id ?? (entity.key === "customer" ? null : previous?.customer_id ?? null);
+  const explicitRequestCustomer = entity.key === "request" && draft.data?.customer !== undefined;
+  const customer = referenceId(data.customer) ??
+    parent?.customer_id ?? (entity.key === "customer" || explicitRequestCustomer ? null : previous?.customer_id ?? null);
   if (profileLocation && location !== profileLocation && previous?.id !== profileLocation) {
     throw new AppError("Choose your assigned location.",403,"ACCESS");
   }
