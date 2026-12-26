@@ -28,15 +28,15 @@ function checkout(t) {
   writeFileSync(join(root, "supabase", "migrations", "test.sql"), "select 1;\n");
   mkdirSync(join(root, "node_modules", "supabase", "dist"), {recursive:true});
   writeFileSync(join(root, "node_modules", "supabase", "dist", "supabase.js"), mockCli);
-  mkdirSync(join(root, "node_modules", ".bin"), {recursive:true});
-  writeFileSync(join(root, "node_modules", ".bin", "supabase"), mockCli, {mode:0o755});
+  const run = (args, env = {}) => spawnSync(process.execPath, args, {
+    cwd:root, encoding:"utf8", env:{
+      PATH:process.env.PATH,SystemRoot:process.env.SystemRoot,DOCKER_HOST:"unix:///demo-test.sock",
+      MAINTENANCE_TEST_CALLS:join(root,"calls.jsonl"),...env,
+    },
+  });
   return {
     root,
-    run: (args, env = {}) => spawnSync(process.execPath, [launcher, ...args], {
-      cwd:root, encoding:"utf8", env:{
-        PATH:process.env.PATH,SystemRoot:process.env.SystemRoot,MAINTENANCE_TEST_CALLS:join(root,"calls.jsonl"),...env,
-      },
-    }),
+    run: (args, env) => run([launcher,...args],env),
     calls: () => {
       const file = join(root, "calls.jsonl");
       return existsSync(file) ? readFileSync(file,"utf8").trim().split("\n").map(line=>JSON.parse(line)) : [];
@@ -67,6 +67,46 @@ test("the demo has a checkout-specific project and resets only its verified loca
   assert.deepEqual(first.calls().at(-1), [
     "db","reset","--local","--workdir",join(first.root,"artifacts","local-supabase"),
   ]);
+  const id = first.settings().LOCAL_DEMO_PROJECT_ID;
+  assert.equal(first.run(["--start-only"]).status,0);
+  assert.equal(first.settings().LOCAL_DEMO_PROJECT_ID,id);
+  rmSync(join(first.root,".env.local"));
+  rmSync(join(first.root,"artifacts","local-supabase"),{recursive:true});
+  assert.equal(first.run(["--start-only"]).status,0);
+  assert.notEqual(first.settings().LOCAL_DEMO_PROJECT_ID,id);
+});
+
+test("generated app settings cannot change the Docker socket between status and reset", t => {
+  const local = checkout(t);
+  const start = local.run(["--start-only"]);
+  assert.equal(start.status,0,start.stderr);
+  const config = join(local.root,".env.local");
+  writeFileSync(config,readFileSync(config,"utf8")+"DOCKER_HOST=unix:///other-demo.sock\n");
+  const before = local.calls();
+  const reset = local.run(["--reset"]);
+  assert.notEqual(reset.status,0);
+  assert.match(reset.stderr,/settings outside the local demo/);
+  assert.deepEqual(local.calls(),before);
+});
+
+test("a nonlocal Docker endpoint is refused before running the Supabase CLI", t => {
+  const local = checkout(t);
+  const start = local.run(["--start-only"],{DOCKER_HOST:"ssh://other-installation.invalid"});
+  assert.notEqual(start.status,0);
+  assert.match(start.stderr,/local Docker socket/);
+  assert.deepEqual(local.calls(),[]);
+});
+
+test("invalid options and overlapping lifecycle operations perform no work", t => {
+  const local = checkout(t);
+  const conflicting = local.run(["--reset","--stop"]);
+  assert.notEqual(conflicting.status,0);
+  assert.match(conflicting.stderr,/at most one/);
+  mkdirSync(join(local.root,"artifacts","local-supabase","operation.lock"),{recursive:true});
+  const overlapping = local.run(["--start-only"]);
+  assert.notEqual(overlapping.status,0);
+  assert.match(overlapping.stderr,/holds the lock/);
+  assert.deepEqual(local.calls(),[]);
 });
 
 test("a mismatched demo connection prevents reset", t => {
@@ -79,9 +119,15 @@ test("a mismatched demo connection prevents reset", t => {
   const conflicting = local.run(["--reset"], {TEST_WRONG_DEMO_KEY:"1"});
   assert.notEqual(conflicting.status, 0);
   assert.match(conflicting.stderr, /SUPABASE_SERVICE_ROLE_KEY/);
-  writeFileSync(join(local.root,"artifacts","local-supabase","supabase","config.jsonc"), "{}");
+  const generated = join(local.root,"artifacts","local-supabase","supabase");
+  writeFileSync(join(generated,"config.jsonc"), "{}");
   const unexpectedConfig = local.run(["--reset"]);
   assert.notEqual(unexpectedConfig.status, 0);
   assert.match(unexpectedConfig.stderr, /unexpected configuration/);
+  rmSync(join(generated,"config.jsonc"));
+  writeFileSync(join(generated,".env.development.local"), "");
+  const unexpectedEnv = local.run(["--reset"]);
+  assert.notEqual(unexpectedEnv.status,0);
+  assert.match(unexpectedEnv.stderr,/unexpected configuration/);
   assert.equal(local.calls().some(args=>args[0]==="db"), false);
 });

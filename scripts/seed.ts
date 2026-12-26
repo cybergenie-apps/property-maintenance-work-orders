@@ -5,7 +5,7 @@ import { stableUuid } from "../lib/operations";
 import type { AppRecord, Profile, RecordDraft } from "../lib/model";
 import { requireDemoTarget } from "./demo-target.mjs";
 
-requireDemoTarget();
+Object.assign(process.env,requireDemoTarget());
 const db = admin();
 const ids:Record<string,string> = {};
 const password = "LocalDemo-2026!";

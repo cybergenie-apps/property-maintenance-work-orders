@@ -20,7 +20,7 @@
     "db:start": "node scripts/local.mjs --start-only",
     "db:stop": "node scripts/local.mjs --stop",
     "db:reset": "node scripts/local.mjs --reset",
-    "demo:seed": "tsx scripts/seed.ts",
+    "demo:seed": "node scripts/local.mjs --seed",
     "owner:invite": "tsx scripts/invite-owner.ts"
   },
   "dependencies": {

@@ -1,38 +1,34 @@
 import { spawnSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
-import { renameSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, renameSync, rmdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import {
   copyDemoMigrations, demoConnection, demoDefaults, demoEnvPath, demoProject, demoWorkdir,
   localSupabase, readDemoEnvironment, requireDemoTarget,
 } from "./demo-target.mjs";
 
-const args = process.argv.slice(2);
-if (args.includes("--reset")) {
-  requireDemoTarget();
-  copyDemoMigrations();
-  localSupabase(["db","reset","--local"]);
-  rmSync("artifacts/demo.json",{force:true});
-  console.log("Local demo database reset. Run npm run demo:seed.");
-} else if (args.includes("--stop")) {
-  if (demoProject().exists) localSupabase(["stop"]);
-  console.log("This checkout's demo is stopped.");
-} else {
-  const current = readDemoEnvironment(true);
-  const config = demoProject();
+function seedDemo() {
+  const seed = spawnSync(process.execPath,["--import","tsx","scripts/seed.ts"],{stdio:"inherit"});
+  if (seed.error) throw seed.error;
+  if (seed.status !== 0) throw new Error("The local demo seed did not complete.");
+}
+
+function startDemo(ci) {
+  const current = readDemoEnvironment(demoProject().projectId,true);
+  const config = demoProject(true);
   copyDemoMigrations();
   if (!config.exists) writeFileSync(config.configPath,config.expected,{flag:"wx"});
   const excluded = "studio,imgproxy,postgres-meta,realtime,edge-runtime,logflare,vector,supavisor";
   console.log("Starting this checkout's local Supabase stack…");
   try {
-    localSupabase(args.includes("--ci") ? ["start","--exclude",excluded] : ["start"]);
+    localSupabase(ci ? ["start","--exclude",excluded] : ["start"]);
   } catch (error) {
     throw new Error("Could not start the demo. Start your local Docker runtime and free ports 54320–54324.\n" + error.message);
   }
 
   const token = () => randomBytes(32).toString("hex");
   const environment = {
-    ...demoDefaults,...demoConnection(),
+    ...demoDefaults,...demoConnection(),LOCAL_DEMO_PROJECT_ID:config.projectId,
     APP_TIMEZONE:"America/Los_Angeles",
     APP_LINK_SECRET:current.APP_LINK_SECRET || token(),
     CRON_SECRET:current.CRON_SECRET || token(),
@@ -45,9 +41,42 @@ if (args.includes("--reset")) {
   const temp = join(demoWorkdir,"app-env-" + process.pid);
   writeFileSync(temp,Object.entries(environment).map(([key,value])=>key+"="+value).join("\n")+"\n",{mode:0o600,flag:"wx"});
   renameSync(temp,demoEnvPath);
-  if (!args.includes("--start-only")) {
-    const seed = spawnSync("npm",["run","demo:seed"],{stdio:"inherit",shell:process.platform==="win32"});
-    if (seed.status !== 0) process.exit(seed.status ?? 1);
-    console.log("Local demo ready. Use npm run dev and open " + demoDefaults.APP_URL + ".");
+}
+
+const [mode,...extra] = process.argv.slice(2);
+if (extra.length || mode && !["--ci","--start-only","--seed","--reset","--stop"].includes(mode)) {
+  throw new Error("Run node scripts/local.mjs with at most one of --ci, --start-only, --seed, --reset or --stop.");
+}
+
+demoProject();
+mkdirSync(demoWorkdir,{recursive:true});
+const lock = join(demoWorkdir,"operation.lock");
+try {
+  mkdirSync(lock);
+} catch (error) {
+  if (error.code === "EEXIST") throw new Error("A local demo operation holds the lock. See docs/DEPLOY.md.");
+  throw error;
+}
+try {
+  if (mode === "--reset") {
+    requireDemoTarget();
+    copyDemoMigrations();
+    localSupabase(["db","reset","--local"]);
+    rmSync("artifacts/demo.json",{force:true});
+    console.log("Local demo database reset. Run npm run demo:seed.");
+  } else if (mode === "--stop") {
+    if (!demoProject().exists) throw new Error("This checkout has no dedicated demo to stop. See docs/DEPLOY.md.");
+    localSupabase(["stop"]);
+    console.log("This checkout's demo is stopped.");
+  } else if (mode === "--seed") {
+    seedDemo();
+  } else {
+    startDemo(mode === "--ci");
+    if (mode !== "--start-only") {
+      seedDemo();
+      console.log("Local demo ready. Use npm run dev and open " + demoDefaults.APP_URL + ".");
+    }
   }
+} finally {
+  rmdirSync(lock);
 }
