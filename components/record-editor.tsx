@@ -239,6 +239,14 @@ export function RecordEditor({entity,record,initial,records,people,profile,zone,
         {record?.kind==="pass" && detail?.creditsUsed!==undefined ?
           <p className="notice">{detail.creditsUsed} class credits used{record.data.unlimited ? " · Unlimited pass" :
             " · "+Math.max(0,numberValue(record.data.credits)-detail.creditsUsed)+" remaining"}.</p>:null}
+        {operator && record?.kind==="request" && record.data.requester_email ? <section className="pad-divider panel-gap">
+          <h3>Submitted contact</h3>
+          <dl className="read-grid">
+            <div><dt>Name</dt><dd>{stringValue(record.data.requester_name)}</dd></div>
+            <div><dt>Email</dt><dd>{stringValue(record.data.requester_email)}</dd></div>
+            {record.data.requester_phone ? <div><dt>Phone</dt><dd>{stringValue(record.data.requester_phone)}</dd></div> : null}
+          </dl>
+        </section> : null}
         {requester.length?<section className="pad-divider panel-gap"><h3>Answers from requester</h3>
           <dl className="read-grid">{requester.map(field=><div key={field.key}>
             <dt>{field.label}</dt><dd>{answersOf(record?.data.request_answers)[field.key]||"—"}</dd></div>)}</dl>

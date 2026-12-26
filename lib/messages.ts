@@ -63,6 +63,17 @@ export async function queueUpdate(row:AppRecord,reason:string) {
   });
 }
 
+export async function queueIntakeReceipt(row:AppRecord,portalPath:string) {
+  if (row.kind !== "request") return queueUpdate(row,"public-intake");
+  const recipient = stringValue(row.data.requester_email);
+  if (!recipient) return;
+  must(await admin().from("app_messages").upsert({
+    record_id:row.id,channel:"email",recipient,subject:"Maintenance request received",
+    body:"We received your maintenance request. Follow its progress at " + appOrigin() + portalPath,
+    dedup_key:"intake-receipt:"+row.id,
+  },{onConflict:"dedup_key",ignoreDuplicates:true}));
+}
+
 export async function queueMaintenanceAlert(row:AppRecord) {
   if (row.kind !== "request" || !row.location_id || !["Emergency","Urgent"].includes(stringValue(row.data.priority))) return;
   const db = admin();
@@ -79,7 +90,7 @@ export async function queueMaintenanceAlert(row:AppRecord) {
     record_id:row.id,channel:"email",recipient,subject:row.data.priority + " maintenance request",
     body:row.title + " at " + site.title + ". Open the maintenance workspace to review it: " +
       appOrigin() + "/workspace?record=" + row.id,
-    dedup_key:"alert:"+row.id+":"+row.data.priority,
+    dedup_key:"alert:"+row.id+(row.data.requester_email?"":":"+row.data.priority),
   },{onConflict:"dedup_key",ignoreDuplicates:true}));
 }
 

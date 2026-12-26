@@ -2,7 +2,7 @@ import { test, expect, type Page } from "@playwright/test";
 import { readFileSync, mkdirSync } from "node:fs";
 import { randomUUID } from "node:crypto";
 import { definition } from "../../lib/definition";
-import type { AppRecord } from "../../lib/model";
+import type { AppRecord, MessageRow } from "../../lib/model";
 import { localInput } from "../../lib/validation";
 
 const fixture = JSON.parse(readFileSync("artifacts/demo.json","utf8")) as {
@@ -184,7 +184,7 @@ testWithGuest("category workflow from public form to a persisted outcome",async 
   if (slug === "tenant-maintenance") {
     await guest.goto("/request");
     await guest.getByRole("radio",{name:/Suite 204/}).check();
-    await contact(guest,"Avery Tenant",email);
+    await contact(guest,"Avery Tenant",fixture.guestEmail);
     await guest.getByLabel("What needs attention",{exact:true}).fill("The door won’t latch.");
     await guest.getByLabel("Photo (optional)",{exact:true}).setInputFiles("public/cyber-genie.png");
     await guest.getByRole("button",{name:"Submit maintenance request",exact:true}).click();
@@ -193,14 +193,26 @@ testWithGuest("category workflow from public form to a persisted outcome",async 
     const title = "Maintenance request · Suite 204 · Executive office";
     await signIn(page);
     await chooseRow(page,"request",title);
+    await expect(dialog(page).getByRole("heading",{name:"Submitted contact"})).toBeVisible();
+    await expect(dialog(page).getByText(fixture.guestEmail,{exact:true})).toBeVisible();
+    await expect(dialog(page).getByLabel("Customer",{exact:true})).toHaveValue("");
     await dialog(page).getByRole("button",{name:"Activity",exact:true}).click();
     await expect(dialog(page).getByRole("link",{name:"cyber-genie.png"})).toBeVisible();
     await page.screenshot({path:"artifacts/request-activity.png",animations:"disabled",fullPage:true});
     await dialog(page).getByRole("button",{name:"Details",exact:true}).click();
     await dialog(page).getByLabel("Status",{exact:true}).selectOption("triaged");
-    await save(page,"Save changes");
+    expect((await save(page,"Save changes")).customer_id).toBeNull();
+    await dialog(page).getByLabel("Customer",{exact:true}).selectOption({label:"Avery Morgan"});
     await dialog(page).getByLabel("Status",{exact:true}).selectOption("accepted");
     const intake=await save(page,"Save changes");
+    expect(intake.customer_id).toBe(fixture.ids.member);
+    const details = await page.request.get("/api/record?id="+intake.id);
+    expect(details.ok()).toBeTruthy();
+    const {messages} = await details.json() as {messages:MessageRow[]};
+    const receipts = messages.filter(message=>message.subject==="Maintenance request received");
+    expect(receipts).toHaveLength(1);
+    expect(receipts[0].recipient).toBe(fixture.guestEmail);
+    expect(receipts[0].body.endsWith(new URL(portal).pathname)).toBe(true);
     await dialog(page).getByRole("button",{name:"Create linked work order"}).click();
     const createdOrder = await save(page,"Create work order");
     await page.goto("/workspace?record="+createdOrder.id);

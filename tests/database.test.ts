@@ -9,7 +9,7 @@ import { requireDemoTarget } from "../scripts/demo-target.mjs";
 
 Object.assign(process.env,requireDemoTarget());
 const fixture = JSON.parse(readFileSync("artifacts/demo.json","utf8")) as {
-  ids:Record<string,string>;ownerEmail:string;guestEmail:string;scopedEmail:string;password:string;
+  ids:Record<string,string>;ownerEmail:string;guestEmail:string;scopedEmail:string;password:string;memberUser:string;otherUser:string;
   unusedAt:string;unusedEnd:string;
 };
 const db = admin();
@@ -27,6 +27,36 @@ assert.ok((await anon.from("app_records").select("id")).error,"Anonymous callers
 const unauthorized = await guest.rpc("app_save_record",{p_actor:null,p_row:{id:randomUUID(),kind:"job",title:"Guest write",status:"new"}});
 assert.ok(unauthorized.error,"Authenticated customers cannot directly invoke privileged mutation.");
 console.log("✓ Migrations, authentication, row access, and restricted RPCs");
+
+if (definition.slug === "tenant-maintenance") {
+  const created = new Set<string>();
+  const requestKey = randomUUID();
+  async function request(profileId?:string,key=randomUUID(),unit=fixture.ids.offer) {
+    const result = first(must(await db.rpc("app_create_intake",{
+      p_key:key,p_bucket:requestKey,
+      p_contact:{name:"Synthetic requester",email:fixture.guestEmail,profile_id:profileId},
+      p_row:{id:randomUUID(),kind:"request",title:"Synthetic maintenance intake",status:"new",
+        location_id:fixture.ids.site,data:{unit,description:"Check a test fitting.",priority:"Routine"}},
+      p_resources:[],p_quantity:1,p_credit:null,p_token_hash:key,p_token_expires:new Date(Date.now()+60000).toISOString(),
+    })) as AppRecord | AppRecord[]);
+    created.add(result.id);
+    return result;
+  }
+  try {
+    const unverified = await request(undefined,requestKey);
+    assert.equal(unverified.customer_id,null);
+    assert.equal(unverified.data.requester_email,fixture.guestEmail);
+    assert.equal((await request(fixture.memberUser,requestKey)).id,unverified.id);
+    assert.equal(must(await db.from("app_portal_links").select("record_id").eq("record_id",unverified.id))?.length,1);
+    assert.equal((await request(fixture.memberUser,randomUUID(),fixture.ids.common)).customer_id,fixture.ids.member);
+    assert.equal((await request(fixture.otherUser)).customer_id,null);
+    const unrelated = await db.from("app_records").update({customer_id:fixture.ids.other}).eq("id",unverified.id);
+    assert.match(unrelated.error?.message ?? "",/^TENANT_LINK:/);
+  } finally {
+    if (created.size) must(await db.from("app_records").delete().in("id",[...created]));
+  }
+  console.log("✓ Private intake, verified tenant association, and request retry");
+}
 
 {
   const phone = "+14155550116";
