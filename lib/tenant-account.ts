@@ -18,9 +18,10 @@ export async function tenantAccount(profile:Profile,id:string) {
   if(selected.kind==="unit")assertReader(profile,selected);
   const byUnit=selected.kind==="unit";
   const scope=profile.role==="staff"?profile.location_id:null;
+  // Suite assignments and recorded tenancies remain part of property history after archiving.
   if (!byUnit && scope && selected.location_id!==scope) {
     const relationships = must(await db.from("app_records").select("id")
-      .eq("location_id",scope).eq("customer_id",id).in("kind",["unit","occupancy"]).neq("status","archived").limit(1));
+      .eq("location_id",scope).eq("customer_id",id).in("kind",["unit","occupancy"]).limit(1));
     if (!relationships?.length) throw new AppError("This tenant could not be found.",404);
   }
   let occupancyQuery=db.from("app_records").select("*").eq("kind","occupancy").order("data->>move_in",{ascending:false}).order("id");
@@ -34,7 +35,7 @@ export async function tenantAccount(profile:Profile,id:string) {
   const [occupancyResult,workResult]=await Promise.all([occupancyQuery.limit(251),workQuery.limit(251)]);
   const occupancy=(must(occupancyResult) as AppRecord[]).slice(0,250);
   const work=(must(workResult) as AppRecord[]).slice(0,250);
-  const occupants = occupancy.filter(row=>!scope || row.status!=="archived").map(row=>row.customer_id);
+  const occupants = occupancy.map(row=>row.customer_id);
   const workContacts = scope ? [] : work.map(row=>row.customer_id);
   const contacts=byUnit?[...new Set([selected.customer_id,...occupants,...workContacts]
     .filter((value):value is string=>!!value))]:[selected.id];

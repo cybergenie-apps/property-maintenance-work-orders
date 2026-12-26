@@ -246,6 +246,10 @@ test("work alone cannot reveal an unrelated tenant in property-scoped account hi
   await assert.rejects(tenantAccount(staff,unrelated),{status:404});
   assert.equal((await tenantAccount(staff,current)).tenants[0]?.id,current);
   assert.equal((await tenantAccount(staff,former)).tenants[0]?.emergency,"Former fixture contact");
+  for (const row of rows.filter(row=>row.id===suite || row.id===lease)) row.status = "archived";
+  assert.deepEqual((await tenantAccount(staff,suite)).tenants.map(entry=>entry.id),[current,former]);
+  assert.equal((await tenantAccount(staff,current)).tenants[0]?.id,current);
+  assert.equal((await tenantAccount(staff,former)).tenants[0]?.id,former);
 });
 
 test("public request metadata uses the configured origin and sign-in requests no indexing", async () => {
