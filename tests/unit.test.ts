@@ -247,3 +247,22 @@ test("work alone cannot reveal an unrelated tenant in property-scoped account hi
   assert.equal((await tenantAccount(staff,current)).tenants[0]?.id,current);
   assert.equal((await tenantAccount(staff,former)).tenants[0]?.emergency,"Former fixture contact");
 });
+
+test("public request metadata uses the configured origin and sign-in requests no indexing", async () => {
+  const request = await import("../app/request/page");
+  const signIn = await import("../app/sign-in/page");
+  const previous = process.env.APP_URL;
+  try {
+    process.env.APP_URL = "https://installation.example.test";
+    const metadata = await request.generateMetadata();
+    assert.match(String(metadata.title), /request maintenance/i);
+    assert.match(String(metadata.description), /track/i);
+    assert.equal(metadata.alternates?.canonical, "https://installation.example.test/request");
+    delete process.env.APP_URL;
+    assert.equal((await request.generateMetadata()).alternates?.canonical, undefined);
+    assert.deepEqual(signIn.metadata.robots, {index:false,follow:false});
+  } finally {
+    if (previous === undefined) delete process.env.APP_URL;
+    else process.env.APP_URL = previous;
+  }
+});

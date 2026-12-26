@@ -17,7 +17,7 @@ export default function Home() {
         </div>
       </div>
       <div className="landing-services" aria-label="Public actions">
-        {definition.intake.map((mode,index) => <Link key={mode.key} href={"/request?mode="+mode.key} className="landing-service">
+        {definition.intake.map((mode,index) => <Link key={mode.key} href={definition.intake.length===1 ? "/request" : "/request?mode="+mode.key} className="landing-service">
           <span className="feature-icon"><Glyph name={index === 0 ? "calendar":"inbox"} size={22}/></span>
           <span><strong>{mode.label}</strong><small>{mode.description}</small></span><Glyph name="chevron"/>
         </Link>)}

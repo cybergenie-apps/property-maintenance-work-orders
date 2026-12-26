@@ -599,3 +599,26 @@ testWithGuest("property-specific work types stay attached after the property ret
   const newRequest=await guest.request.post("/api/intake",{data:{...ticket,requestId:randomUUID()}});
   expect(newRequest.status()).toBe(400);
 });
+
+test("public pages are discoverable and utility pages request no indexing",async ({page,baseURL})=>{
+  await page.goto("/");
+  const homeTitle = await page.title();
+  const description = page.locator('head meta[name="description"]');
+  const homeDescription = await description.getAttribute("content");
+  const robots = page.locator('meta[name="robots"]');
+  await expect(robots).toHaveCount(0);
+  await expect(page.locator(".landing-services a")).toHaveAttribute("href","/request");
+  for (const path of ["/request","/request?mode=ticket"]) {
+    await page.goto(path);
+    await expect(page).toHaveTitle(/Request maintenance/);
+    expect(await page.title()).not.toBe(homeTitle);
+    expect(await description.getAttribute("content")).not.toBe(homeDescription);
+    await expect(page.locator('link[rel="canonical"]')).toHaveAttribute("href",new URL("/request",baseURL).href);
+    await expect(robots).toHaveCount(0);
+  }
+  for (const path of ["/sign-in","/sign-in?expired=1","/workspace","/workspace/print","/portal/invalid"]) {
+    const response = await page.request.get(path,{headers:{"user-agent":"Googlebot"}});
+    expect(response.ok()).toBeTruthy();
+    expect(await response.text()).toMatch(/<meta name="robots" content="noindex, nofollow"/);
+  }
+});
