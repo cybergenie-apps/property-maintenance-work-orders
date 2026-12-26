@@ -9,6 +9,7 @@ import test from "node:test";
 
 const launcher = fileURLToPath(new URL("../scripts/local.mjs", import.meta.url));
 const config = new URL("../supabase/config.toml", import.meta.url);
+const browserConfig = new URL("../playwright.config.ts", import.meta.url).href;
 const mockCli = `#!/usr/bin/env node
 const { appendFileSync } = require("node:fs");
 const args = process.argv.slice(2);
@@ -37,6 +38,12 @@ function checkout(t) {
   return {
     root,
     run: (args, env) => run([launcher,...args],env),
+    browser: env => run(["--import",import.meta.resolve("tsx"),"--input-type=module","-e",`
+      import config from ${JSON.stringify(browserConfig)};
+      const {command,reuseExistingServer,url,wait} = config.webServer;
+      console.log(JSON.stringify({origin:config.use.baseURL,command,reuseExistingServer,
+        probesExistingApp:!!url,waitsForOwnApp:wait?.stdout instanceof RegExp}));
+    `],env),
     calls: () => {
       const file = join(root, "calls.jsonl");
       return existsSync(file) ? readFileSync(file,"utf8").trim().split("\n").map(line=>JSON.parse(line)) : [];
@@ -130,4 +137,21 @@ test("a mismatched demo connection prevents reset", t => {
   assert.notEqual(unexpectedEnv.status,0);
   assert.match(unexpectedEnv.stderr,/unexpected configuration/);
   assert.equal(local.calls().some(args=>args[0]==="db"), false);
+});
+
+test("Playwright requires the verified local configuration and owns its server", t => {
+  const local = checkout(t);
+  const start = local.run(["--start-only"]);
+  assert.equal(start.status,0,start.stderr);
+  const foreign = local.browser({APP_URL:"https://other-installation.invalid"});
+  assert.notEqual(foreign.status,0);
+  assert.match(foreign.stderr,/APP_URL/);
+  const result = local.browser();
+  assert.equal(result.status,0,result.stderr);
+  const config = JSON.parse(result.stdout);
+  assert.equal(config.origin,"http://127.0.0.1:3000");
+  assert.equal(config.reuseExistingServer,false);
+  assert.equal(config.probesExistingApp,false);
+  assert.equal(config.waitsForOwnApp,true);
+  assert.match(config.command,/dev .*--hostname 127\.0\.0\.1 --port 3000/);
 });

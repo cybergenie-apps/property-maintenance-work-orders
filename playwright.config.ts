@@ -1,9 +1,8 @@
 import { defineConfig } from "@playwright/test";
-import { existsSync } from "node:fs";
-import { loadEnvFile } from "node:process";
+import { demoDefaults, requireDemoTarget } from "./scripts/demo-target.mjs";
 
-if (existsSync(".env.local")) loadEnvFile(".env.local");
-const url = process.env.APP_URL ?? "http://127.0.0.1:3000";
+const environment = requireDemoTarget();
+Object.assign(process.env,environment);
 
 export default defineConfig({
   testDir:"tests/browser",
@@ -13,14 +12,15 @@ export default defineConfig({
   expect:{timeout:10000},
   reporter:[["list"],["html",{open:"never"}]],
   use:{
-    baseURL:url,headless:true,actionTimeout:12000,navigationTimeout:25000,trace:"retain-on-failure",screenshot:"only-on-failure",
+    baseURL:demoDefaults.APP_URL,headless:true,actionTimeout:12000,navigationTimeout:25000,trace:"retain-on-failure",screenshot:"only-on-failure",
     viewport:{width:1360,height:940},
     channel:process.env.PLAYWRIGHT_CHROME === "1" ? "chrome" : undefined,
     launchOptions:process.env.CHROMIUM_PATH ? {executablePath:process.env.CHROMIUM_PATH}:undefined,
   },
   webServer:{
-    command:existsSync(".next/BUILD_ID") ? "npm run start -- --hostname 127.0.0.1" : "npm run dev -- --hostname 127.0.0.1",
-    url:url+"/api/health",timeout:120000,reuseExistingServer:!process.env.CI,
+    command:"npm run dev -- --hostname 127.0.0.1 --port 3000",
+    env:{...environment,NODE_ENV:"development",NEXT_TELEMETRY_DISABLED:"1"},
+    wait:{stdout:/Ready in/},timeout:120000,reuseExistingServer:false,
     stdout:"pipe",stderr:"pipe",
   },
 });
