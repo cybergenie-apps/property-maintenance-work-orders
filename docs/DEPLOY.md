@@ -8,10 +8,10 @@
 ## Run it locally
 
 1. Install Node 24, npm, and a Docker-compatible container runtime. Start the container runtime. Clone this GitHub repository and enter its root.
-2. Run `npm ci`, then `node scripts/local.mjs`. It starts local Supabase, seeds synthetic records, and writes the ignored `.env.local` without displaying keys. If you run several project stacks on one machine, stop the previous stack with `npm exec supabase -- stop` before starting this one. Each standalone demo uses ports 3000 and 54320–54324.
+2. Run `npm ci`, then `node scripts/local.mjs`. It starts a Supabase project dedicated to this checkout, seeds synthetic records, and writes the ignored `.env.local`. Keep hosted settings and older demo environment files in a separate checkout. Each demo uses ports 3000 and 54320–54324. To free the Supabase ports, run `npm run db:stop` from the checkout that started the other demo.
 3. Run `npm run dev -- --hostname 127.0.0.1`. Visit `http://127.0.0.1:3000`, open the workspace, and sign in as `owner@example.test` with `LocalDemo-2026!`. These are local-only synthetic credentials. The sample vendor account is `vendor@example.test` with the same demo password.
 4. Run `npm run check`, `npm run test:db`, and `PLAYWRIGHT_CHROME=1 npm run test:e2e` with desktop Chrome installed. For Playwright Chromium instead, install it with `npx playwright install chromium` and use `npm run test:e2e`. The tests exercise real local Supabase and simulated providers.
-5. To reset a disposable local demo, run `npm run db:reset` and then `npm run demo:seed`. This resets the selected local application's database. Back up any demo edits you want first.
+5. To reset this checkout's disposable demo, run `npm run db:reset` and then `npm run demo:seed`. Both commands verify the dedicated local project and its connection settings before writing. Reset discards changes in that demo database.
 
 The demo uses a local mail viewer, local database, synthetic accounts, and simulated provider events. You'll see when a queued message is simulated and when a test checkout completes.
 
