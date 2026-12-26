@@ -17,7 +17,9 @@ The demo uses a local mail viewer, local database, synthetic accounts, and simul
 
 For an older demo started directly from the repository's Supabase configuration, run `npm exec supabase -- stop` in the checkout that started it. Confirm it owns the running stack before stopping it.
 
-Run setup, seed, reset and stop one at a time. If an interrupted command leaves the operation lock, wait for any Docker operation it started to finish before removing the empty `artifacts/local-supabase/operation.lock` directory.
+Run setup, seed, reset, stop and integration tests one at a time. If an interrupted command leaves the operation lock, wait for the command and any Docker operation it started to finish before removing the empty `artifacts/local-supabase/operation.lock` directory.
+
+If your shell uses an HTTP proxy, include `localhost,127.0.0.1` in `NO_PROXY` so requests to the demo stay local.
 
 ## Deploy to the cloud
 

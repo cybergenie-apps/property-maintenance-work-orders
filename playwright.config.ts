@@ -6,6 +6,7 @@ Object.assign(process.env,environment);
 
 export default defineConfig({
   testDir:"tests/browser",
+  globalSetup:"./tests/browser/ready.ts",
   fullyParallel:false,
   workers:1,
   timeout:120000,

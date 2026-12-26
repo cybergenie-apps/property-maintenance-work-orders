@@ -8,7 +8,8 @@ const root = realpathSync(".");
 export const demoWorkdir = join(root,"artifacts","local-supabase");
 const configDir = join(demoWorkdir,"supabase");
 const configPath = join(configDir,"config.toml");
-const projectPrefix = "tenant-maintenance-demo-" + createHash("sha256").update(root).digest("hex").slice(0,12) + "-";
+// Supabase limits its effective local project ID to 40 characters.
+const projectPrefix = "tenant-demo-" + createHash("sha256").update(root).digest("hex").slice(0,10) + "-";
 const projectPath = join(demoWorkdir,"project-id");
 export const demoEnvPath = ".env.local";
 export const demoDefaults = {
@@ -22,11 +23,22 @@ const demoKeys = [
   "TWILIO_ACCOUNT_SID","TWILIO_AUTH_TOKEN","TWILIO_PHONE_NUMBER","TWILIO_VOICE_FORWARD_TO",
 ];
 const liveKeys = ["RESEND_API_KEY","STRIPE_SECRET_KEY","TWILIO_API_KEY","TWILIO_API_SECRET"];
+const demoSecrets = {
+  APP_LINK_SECRET:/^[a-f0-9]{64}$/,CRON_SECRET:/^[a-f0-9]{64}$/,
+  STRIPE_WEBHOOK_SECRET:/^whsec_local_[a-f0-9]{64}$/,TWILIO_AUTH_TOKEN:/^[a-f0-9]{64}$/,
+};
+const invalidKeyCharacter = /[^\w.-]/;
 const startFirst = "Start the local demo from this checkout with node scripts/local.mjs.";
 const redact = (text) => text.replace(/eyJ[\w.-]{30,}|sb_(?:secret|publishable)_[\w.-]+|postgres(?:ql)?:\/\/\S+/g,"[redacted]");
 let dockerHost;
 
 export function readDemoEnvironment(projectId,allowMissing = false) {
+  if (process.env.http_proxy || process.env.HTTP_PROXY) {
+    const bypass = (process.env.no_proxy ?? process.env.NO_PROXY ?? "").toLowerCase().split(/[\s,]+/);
+    if (!bypass.includes("*") && !["localhost","127.0.0.1"].every(host=>bypass.includes(host))) {
+      throw new Error("Add localhost and 127.0.0.1 to NO_PROXY before using the local demo.");
+    }
+  }
   const info = lstatSync(demoEnvPath,{throwIfNoEntry:false});
   if (info && !info.isFile()) throw new Error("Move the existing .env.local before setting up the local demo.");
   if (!info && !allowMissing) throw new Error(startFirst);
@@ -37,6 +49,10 @@ export function readDemoEnvironment(projectId,allowMissing = false) {
   }
   if (Object.keys(current).some(name=>!demoKeys.includes(name))) {
     throw new Error("The generated .env.local contains settings outside the local demo.");
+  }
+  if (info && (Object.values(current).some(value=>/[\r\n]/.test(value)) ||
+      Object.entries(demoSecrets).some(([key,pattern])=>!pattern.test(current[key] ?? "")))) {
+    throw new Error("The generated .env.local contains invalid demo values.");
   }
   for (const name of demoKeys) {
     if (process.env[name] !== undefined && process.env[name] !== (current[name] ?? expected[name])) {
@@ -81,7 +97,7 @@ export function demoProject(initialize = false) {
     projectId = projectPrefix + randomBytes(8).toString("hex");
     writeFileSync(projectPath,projectId+"\n",{flag:"wx"});
   }
-  return {projectId,configPath,expected:projectId?projectConfig(projectId):undefined,exists:!!config};
+  return {projectId,configPath,configContents:projectId?projectConfig(projectId):undefined,configExists:!!config};
 }
 
 export function copyDemoMigrations() {
@@ -123,7 +139,8 @@ export function demoConnection() {
   const api = status.API_URL ?? status.SUPABASE_URL;
   const publishable = status.PUBLISHABLE_KEY ?? status.ANON_KEY;
   const service = status.SECRET_KEY ?? status.SERVICE_ROLE_KEY;
-  if (!api || !/^http:\/\/(127\.0\.0\.1|localhost):54321$/.test(api) || !publishable || !service) {
+  if (!api || !["http://127.0.0.1:54321","http://localhost:54321"].includes(api) ||
+      !publishable || invalidKeyCharacter.test(publishable) || !service || invalidKeyCharacter.test(service)) {
     throw new Error("The dedicated demo did not report its expected loopback endpoint and keys.");
   }
   return {NEXT_PUBLIC_SUPABASE_URL:api,NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY:publishable,SUPABASE_SERVICE_ROLE_KEY:service};
@@ -132,7 +149,7 @@ export function demoConnection() {
 export function requireDemoTarget() {
   const config = demoProject();
   const current = readDemoEnvironment(config.projectId);
-  if (!config.exists) throw new Error(startFirst);
+  if (!config.configExists) throw new Error(startFirst);
   for (const [name,value] of Object.entries(demoConnection())) {
     if (current[name]!==value) throw new Error("The " + name + " setting does not match this checkout's running demo.");
   }

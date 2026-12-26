@@ -7,17 +7,21 @@ import {
   localSupabase, readDemoEnvironment, requireDemoTarget,
 } from "./demo-target.mjs";
 
+function runNode(args) {
+  const child = spawnSync(process.execPath,args,{stdio:"inherit"});
+  if (child.error) throw child.error;
+  return child.status ?? 1;
+}
+
 function seedDemo() {
-  const seed = spawnSync(process.execPath,["--import","tsx","scripts/seed.ts"],{stdio:"inherit"});
-  if (seed.error) throw seed.error;
-  if (seed.status !== 0) throw new Error("The local demo seed did not complete.");
+  if (runNode(["--import","tsx","scripts/seed.ts"]) !== 0) throw new Error("The local demo seed did not complete.");
 }
 
 function startDemo(ci) {
   const current = readDemoEnvironment(demoProject().projectId,true);
   const config = demoProject(true);
   copyDemoMigrations();
-  if (!config.exists) writeFileSync(config.configPath,config.expected,{flag:"wx"});
+  if (!config.configExists) writeFileSync(config.configPath,config.configContents,{flag:"wx"});
   const excluded = "studio,imgproxy,postgres-meta,realtime,edge-runtime,logflare,vector,supavisor";
   console.log("Starting this checkout's local Supabase stack…");
   try {
@@ -44,8 +48,10 @@ function startDemo(ci) {
 }
 
 const [mode,...extra] = process.argv.slice(2);
-if (extra.length || mode && !["--ci","--start-only","--seed","--reset","--stop"].includes(mode)) {
-  throw new Error("Run node scripts/local.mjs with at most one of --ci, --start-only, --seed, --reset or --stop.");
+const testCommand = mode==="--test-db" ? ["--import","tsx","tests/database.test.ts"] :
+  mode==="--test-e2e" ? ["node_modules/@playwright/test/cli.js","test"] : null;
+if (!testCommand && (extra.length || mode && !["--ci","--start-only","--seed","--reset","--stop"].includes(mode))) {
+  throw new Error("Choose one local demo operation. See docs/DEPLOY.md for the commands.");
 }
 
 demoProject();
@@ -58,14 +64,16 @@ try {
   throw error;
 }
 try {
-  if (mode === "--reset") {
+  if (testCommand) {
+    process.exitCode = runNode([...testCommand,...extra]);
+  } else if (mode === "--reset") {
     requireDemoTarget();
     copyDemoMigrations();
     localSupabase(["db","reset","--local"]);
     rmSync("artifacts/demo.json",{force:true});
     console.log("Local demo database reset. Run npm run demo:seed.");
   } else if (mode === "--stop") {
-    if (!demoProject().exists) throw new Error("This checkout has no dedicated demo to stop. See docs/DEPLOY.md.");
+    if (!demoProject().configExists) throw new Error("This checkout has no dedicated demo to stop. See docs/DEPLOY.md.");
     localSupabase(["stop"]);
     console.log("This checkout's demo is stopped.");
   } else if (mode === "--seed") {

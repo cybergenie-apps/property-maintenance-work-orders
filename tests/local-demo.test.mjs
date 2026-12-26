@@ -42,7 +42,7 @@ function checkout(t) {
       import config from ${JSON.stringify(browserConfig)};
       const {command,reuseExistingServer,url,wait} = config.webServer;
       console.log(JSON.stringify({origin:config.use.baseURL,command,reuseExistingServer,
-        probesExistingApp:!!url,waitsForOwnApp:wait?.stdout instanceof RegExp}));
+        probesExistingApp:!!url,waitsForOwnApp:wait?.stdout instanceof RegExp,globalSetup:config.globalSetup}));
     `],env),
     calls: () => {
       const file = join(root, "calls.jsonl");
@@ -68,6 +68,7 @@ test("the demo has a checkout-specific project and resets only its verified loca
     assert.equal(start.status, 0, start.stderr);
   }
   assert.ok(first.settings().LOCAL_DEMO_PROJECT_ID);
+  assert.ok(first.settings().LOCAL_DEMO_PROJECT_ID.length<=40);
   assert.notEqual(first.settings().LOCAL_DEMO_PROJECT_ID, second.settings().LOCAL_DEMO_PROJECT_ID);
   const reset = first.run(["--reset"]);
   assert.equal(reset.status, 0, reset.stderr);
@@ -96,6 +97,21 @@ test("generated app settings cannot change the Docker socket between status and 
   assert.deepEqual(local.calls(),before);
 });
 
+test("setup refuses invalid retained demo values before rewriting its environment", t => {
+  const local = checkout(t);
+  const start = local.run(["--start-only"]);
+  assert.equal(start.status,0,start.stderr);
+  const config = join(local.root,".env.local");
+  const edited = readFileSync(config,"utf8").replace(/^APP_LINK_SECRET=.*$/m,'APP_LINK_SECRET="two\nlines"');
+  writeFileSync(config,edited);
+  const before = local.calls();
+  const restart = local.run(["--start-only"]);
+  assert.notEqual(restart.status,0);
+  assert.match(restart.stderr,/invalid demo values/);
+  assert.deepEqual(local.calls(),before);
+  assert.equal(readFileSync(config,"utf8"),edited);
+});
+
 test("a nonlocal Docker endpoint is refused before running the Supabase CLI", t => {
   const local = checkout(t);
   const start = local.run(["--start-only"],{DOCKER_HOST:"ssh://other-installation.invalid"});
@@ -108,11 +124,13 @@ test("invalid options and overlapping lifecycle operations perform no work", t =
   const local = checkout(t);
   const conflicting = local.run(["--reset","--stop"]);
   assert.notEqual(conflicting.status,0);
-  assert.match(conflicting.stderr,/at most one/);
+  assert.match(conflicting.stderr,/Choose one local demo operation/);
   mkdirSync(join(local.root,"artifacts","local-supabase","operation.lock"),{recursive:true});
-  const overlapping = local.run(["--start-only"]);
-  assert.notEqual(overlapping.status,0);
-  assert.match(overlapping.stderr,/holds the lock/);
+  for (const command of ["--start-only","--test-db","--test-e2e"]) {
+    const overlapping = local.run([command]);
+    assert.notEqual(overlapping.status,0);
+    assert.match(overlapping.stderr,/holds the lock/);
+  }
   assert.deepEqual(local.calls(),[]);
 });
 
@@ -154,4 +172,24 @@ test("Playwright requires the verified local configuration and owns its server",
   assert.equal(config.probesExistingApp,false);
   assert.equal(config.waitsForOwnApp,true);
   assert.match(config.command,/dev .*--hostname 127\.0\.0\.1 --port 3000/);
+  assert.equal(config.globalSetup,"./tests/browser/ready.ts");
+});
+
+test("browser setup requires a healthy app before the tests can create fixtures", async t => {
+  const {default:checkBrowserServer} = await import("./browser/ready.ts");
+  const response = t.mock.method(globalThis,"fetch",async()=>new Response(null,{status:503}));
+  await assert.rejects(checkBrowserServer(),/could not reach this checkout's demo database/);
+  assert.equal(response.mock.calls[0].arguments[0],"http://127.0.0.1:3000/api/health");
+});
+
+test("the browser runner verifies loopback bypass when an HTTP proxy is configured", t => {
+  const local = checkout(t);
+  const start = local.run(["--start-only"]);
+  assert.equal(start.status,0,start.stderr);
+  const proxy = {HTTP_PROXY:"http://proxy.invalid"};
+  const refused = local.browser(proxy);
+  assert.notEqual(refused.status,0);
+  assert.match(refused.stderr,/NO_PROXY/);
+  const allowed = local.browser({...proxy,NO_PROXY:"localhost,127.0.0.1"});
+  assert.equal(allowed.status,0,allowed.stderr);
 });
