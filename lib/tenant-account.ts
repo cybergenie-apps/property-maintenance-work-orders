@@ -18,6 +18,11 @@ export async function tenantAccount(profile:Profile,id:string) {
   if(selected.kind==="unit")assertReader(profile,selected);
   const byUnit=selected.kind==="unit";
   const scope=profile.role==="staff"?profile.location_id:null;
+  if (!byUnit && scope && selected.location_id!==scope) {
+    const relationships = must(await db.from("app_records").select("id")
+      .eq("location_id",scope).eq("customer_id",id).in("kind",["unit","occupancy"]).neq("status","archived").limit(1));
+    if (!relationships?.length) throw new AppError("This tenant could not be found.",404);
+  }
   let occupancyQuery=db.from("app_records").select("*").eq("kind","occupancy").order("data->>move_in",{ascending:false}).order("id");
   let workQuery=db.from("app_records").select("*").in("kind",["request","ticket"]).order("created_at",{ascending:false}).order("id");
   occupancyQuery=occupancyQuery.eq(byUnit?"parent_id":"customer_id",id);
@@ -29,10 +34,9 @@ export async function tenantAccount(profile:Profile,id:string) {
   const [occupancyResult,workResult]=await Promise.all([occupancyQuery.limit(251),workQuery.limit(251)]);
   const occupancy=(must(occupancyResult) as AppRecord[]).slice(0,250);
   const work=(must(workResult) as AppRecord[]).slice(0,250);
-  if(!byUnit&&scope&&selected.location_id!==scope&&!occupancy.length&&!work.length) {
-    throw new AppError("This tenant could not be found.",404);
-  }
-  const contacts=byUnit?[...new Set([selected.customer_id,...occupancy.map(row=>row.customer_id),...work.map(row=>row.customer_id)]
+  const occupants = occupancy.filter(row=>!scope || row.status!=="archived").map(row=>row.customer_id);
+  const workContacts = scope ? [] : work.map(row=>row.customer_id);
+  const contacts=byUnit?[...new Set([selected.customer_id,...occupants,...workContacts]
     .filter((value):value is string=>!!value))]:[selected.id];
   const units=[...new Set(occupancy.map(row=>row.parent_id).filter((value):value is string=>!!value))];
   const properties=[...new Set([...occupancy,...work].map(row=>row.location_id).filter((value):value is string=>!!value))];

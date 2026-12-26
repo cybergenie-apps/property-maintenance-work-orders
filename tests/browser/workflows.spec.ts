@@ -487,16 +487,22 @@ testWithGuest("suite account combines prior tenancies and posted charges within 
       account_balance:12500,balance_date:"2025-09-30"}});
   const order=await put({kind:"ticket",title:"Prior tenant door repair",status:"closed",customer_id:prior,location_id:site,
     data:{unit,billable:true,approved_amount_cents:9500}});
+  const olderRequest=await put({kind:"request",title:"Earlier repair request",status:"resolved",
+    customer_id:fixture.ids.other,location_id:site,data:{unit}});
   await put({kind:"work_cost",title:"Door repair materials",status:"posted",location_id:site,parent_id:order,amount_cents:8500});
   await put({kind:"work_cost",title:"Voided repair cost",status:"void",location_id:site,parent_id:order,amount_cents:9600});
   await signIn(page,"staff@example.test");
   const account=await page.request.get("/api/maintenance/account?id="+unit);
   expect(account.ok(),await account.text()).toBeTruthy();
-  expect(await account.json()).toMatchObject({
+  const history=await account.json();
+  expect(history).toMatchObject({
     tenants:expect.arrayContaining([expect.objectContaining({name:"Morgan Design Office",emergency:"Taylor Nguyen"})]),
     occupancy:[expect.objectContaining({id:lease,invoice:"EXT-1104",balance:12500})],
-    work:expect.arrayContaining([expect.objectContaining({id:order,billback:8500})]),
+    work:expect.arrayContaining([expect.objectContaining({id:order,billback:8500}),expect.objectContaining({id:olderRequest,tenant:""})]),
   });
+  expect(history.tenants).not.toEqual(expect.arrayContaining([expect.objectContaining({id:fixture.ids.other})]));
+  expect((await page.request.get("/api/maintenance/account?id="+fixture.ids.other)).status()).toBe(404);
+  expect((await page.request.get("/api/maintenance/account?id="+fixture.ids.member)).ok()).toBeTruthy();
   expect((await page.request.get("/api/maintenance/account?id="+fixture.ids.otherUnit)).status()).toBe(404);
   await page.goto("/workspace?record="+unit);
   await dialog(page).getByRole("button",{name:"View account history",exact:true}).click();
