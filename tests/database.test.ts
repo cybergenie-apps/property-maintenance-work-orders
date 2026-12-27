@@ -22,7 +22,10 @@ const staff = newClient();
 const anon = newClient();
 const auth = await guest.auth.signInWithPassword({email:fixture.guestEmail,password:fixture.password});
 assert.equal(auth.error,null,"A synthetic customer can use Supabase Auth.");
-assert.equal((await staff.auth.signInWithPassword({email:fixture.scopedEmail,password:fixture.password})).error,null);
+const staffAuth = await staff.auth.signInWithPassword({email:fixture.scopedEmail,password:fixture.password});
+assert.equal(staffAuth.error,null);
+const staffUser = staffAuth.data.user;
+assert.ok(staffUser,"A synthetic staff account can use Supabase Auth.");
 assert.deepEqual(must(await guest.from("app_records").select("id")),[],"Customers use the filtered API, not raw sensitive records.");
 assert.deepEqual(must(await staff.from("app_records").select("id").eq("id",fixture.ids.remote)),[]);
 assert.ok((await anon.from("app_records").select("id")).error,"Anonymous callers cannot read application records.");
@@ -67,7 +70,6 @@ if (definition.slug === "tenant-maintenance") {
       customer_id:propertyTenant.id,data:{unit:fixture.ids.common},
     }).select("id").single()));
     created.add(sharedWork.id);
-    const staffUser = first(must(await staff.auth.getUser()).user);
     const staffProfile = first(must(await db.from("app_profiles").select("*").eq("id",staffUser.id).single())) as Profile;
     const sharedHistory = await tenantAccount(staffProfile,fixture.ids.common);
     assert.ok(sharedHistory.tenants.some(tenant=>tenant.id===propertyTenant.id),
