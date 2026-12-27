@@ -10,6 +10,7 @@ import { AppError, assertZone, fieldToDraft, normalizeDraft, parse, totalAmount,
 
 export const definition: AppDefinition = appDefinition;
 const entities = new Map(definition.entities.map((entity) => [entity.key, entity]));
+export const accountScopedKinds = new Set(["request","ticket","work_cost"]);
 export const defaultZone = process.env.APP_TIMEZONE ?? "America/Los_Angeles";
 
 export function entityFor(kind: string): Entity {
@@ -23,8 +24,25 @@ export async function recordById(db: AdminClient, id: string) {
   return first(must(await db.from("app_records").select("*").eq("id",id).maybeSingle()) as AppRecord | null);
 }
 
+export async function isPublicMaintenanceRequest(db:AdminClient,row:Pick<AppRecord,"id"|"kind">) {
+  return row.kind === "request" && !!must(await db.from("app_intake").select("id").eq("record_id",row.id).limit(1).maybeSingle());
+}
+
+export async function maintenanceAccountAllowed(db:AdminClient,row:AppRecord) {
+  if (!row.customer_id) return false;
+  if (!accountScopedKinds.has(row.kind) || row.kind==="ticket" && !row.parent_id) return true;
+  return !!must(await db.rpc("app_maintenance_account_allowed",{p_record:row.id,p_customer:row.customer_id}));
+}
+
 export function assertReader(profile: Profile, record: AppRecord) {
   if (!canView(profile,record) && !(profile.role === "staff" && profile.location_id === record.id && record.kind === "location")) {
+    throw new AppError("This record could not be found.",404,"NOT_FOUND");
+  }
+}
+
+export async function assertAccountReader(db:AdminClient,profile:Profile,row:AppRecord) {
+  assertReader(profile,row);
+  if (profile.role==="customer" && accountScopedKinds.has(row.kind) && !await maintenanceAccountAllowed(db,row)) {
     throw new AppError("This record could not be found.",404,"NOT_FOUND");
   }
 }
@@ -173,7 +191,9 @@ export async function prepareRecord(
   const parent = parentId ? references.get(parentId) : undefined;
   const location = occurrence?.location_id ?? referenceId(data.location) ?? parent?.location_id ??
     (profileLocation || null);
-  const customer = referenceId(data.customer) ?? parent?.customer_id ?? (entity.key === "customer" ? null : previous?.customer_id ?? null);
+  const explicitRequestCustomer = entity.key === "request" && draft.data?.customer !== undefined;
+  const customer = referenceId(data.customer) ??
+    parent?.customer_id ?? (entity.key === "customer" || explicitRequestCustomer ? null : previous?.customer_id ?? null);
   if (profileLocation && location !== profileLocation && previous?.id !== profileLocation) {
     throw new AppError("Choose your assigned location.",403,"ACCESS");
   }
@@ -391,7 +411,8 @@ export async function listWorkspace(profile: Profile) {
   }
   if (profile.role === "customer") {
     if (!profile.customer_id) return [];
-    query = query.or("customer_id.eq." + profile.customer_id + ",id.eq." + profile.customer_id);
+    const records = must(await db.rpc("app_customer_workspace",{p_actor:profile.id})) as AppRecord[];
+    return records.map(row=>visibleRecord(profile,row));
   }
   if (profile.role === "staff" && profile.location_id) {
     query = query.or("location_id.eq." + profile.location_id + ",id.eq." + profile.location_id);

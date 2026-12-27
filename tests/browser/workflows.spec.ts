@@ -2,11 +2,11 @@ import { test, expect, type Page } from "@playwright/test";
 import { readFileSync, mkdirSync } from "node:fs";
 import { randomUUID } from "node:crypto";
 import { definition } from "../../lib/definition";
-import type { AppRecord } from "../../lib/model";
+import type { AppRecord, MessageRow } from "../../lib/model";
 import { localInput } from "../../lib/validation";
 
 const fixture = JSON.parse(readFileSync("artifacts/demo.json","utf8")) as {
-  ids:Record<string,string>;vendor:string;ownerEmail:string;vendorEmail:string;guestEmail:string;
+  ids:Record<string,string>;vendor:string;ownerEmail:string;vendorEmail:string;guestEmail:string;scopedEmail:string;
   otherEmail:string;password:string;unusedAt:string;unusedEnd:string;
 };
 const zone = "America/Los_Angeles";
@@ -184,26 +184,74 @@ testWithGuest("category workflow from public form to a persisted outcome",async 
   if (slug === "tenant-maintenance") {
     await guest.goto("/request");
     await guest.getByRole("radio",{name:/Suite 204/}).check();
-    await contact(guest,"Avery Tenant",email);
+    await contact(guest,"Avery Tenant",fixture.guestEmail);
+    await guest.getByLabel("Mobile number (optional)",{exact:true}).fill("+14155550126");
+    await guest.getByRole("checkbox",{name:/Text me about this request/}).check();
     await guest.getByLabel("What needs attention",{exact:true}).fill("The door won’t latch.");
     await guest.getByLabel("Photo (optional)",{exact:true}).setInputFiles("public/cyber-genie.png");
     await guest.getByRole("button",{name:"Submit maintenance request",exact:true}).click();
     await expect(guest).toHaveURL(/\/portal\//);
     const portal = guest.url();
     const title = "Maintenance request · Suite 204 · Executive office";
-    await signIn(page);
+    await signIn(page,fixture.scopedEmail);
     await chooseRow(page,"request",title);
+    await expect(dialog(page).getByRole("heading",{name:"Submitted contact"})).toBeVisible();
+    await expect(dialog(page).getByText(fixture.guestEmail,{exact:true})).toBeVisible();
+    const customer = dialog(page).getByLabel("Customer",{exact:true});
+    await expect(customer).toHaveValue("");
+    await expect(customer).toHaveAccessibleDescription("Confirm the tenant before linking their account.");
+    await expect(customer.locator("option",{hasText:"Avery Morgan"})).toHaveCount(1);
+    await expect(customer.locator("option",{hasText:"Rowan Ellis"})).toHaveCount(0);
+    await dialog(page).getByRole("heading",{name:"Submitted contact"}).scrollIntoViewIfNeeded();
+    await page.screenshot({path:"artifacts/request-contact.png",animations:"disabled",fullPage:true});
     await dialog(page).getByRole("button",{name:"Activity",exact:true}).click();
     await expect(dialog(page).getByRole("link",{name:"cyber-genie.png"})).toBeVisible();
     await page.screenshot({path:"artifacts/request-activity.png",animations:"disabled",fullPage:true});
     await dialog(page).getByRole("button",{name:"Details",exact:true}).click();
     await dialog(page).getByLabel("Status",{exact:true}).selectOption("triaged");
-    await save(page,"Save changes");
+    const triaged = await save(page,"Save changes");
+    expect(triaged.customer_id).toBeNull();
+    await dialog(page).getByRole("button",{name:"Customer tools",exact:true}).click();
+    await dialog(page).getByLabel("Channel",{exact:true}).selectOption("sms");
+    await dialog(page).getByLabel("Subject",{exact:true}).fill("Guest maintenance follow-up");
+    await dialog(page).getByLabel("Message",{exact:true}).fill("We are checking the door.");
+    await dialog(page).getByRole("button",{name:"Queue message",exact:true}).click();
+    await expect(dialog(page).getByText("Message queued.",{exact:true})).toBeVisible();
+    await dialog(page).getByRole("button",{name:"Process local queue",exact:true}).click();
+    await expect(dialog(page).getByText("Local queue processed.",{exact:true})).toBeVisible();
+    const queued = await (await page.request.get("/api/record?id="+triaged.id)).json() as {messages:MessageRow[]};
+    expect(queued.messages).toEqual(expect.arrayContaining([
+      expect.objectContaining({subject:"Guest maintenance follow-up",recipient:"+14155550126",status:"simulated"}),
+      expect.objectContaining({subject:"Tenant Maintenance update",recipient:fixture.guestEmail}),
+    ]));
+    await dialog(page).getByRole("button",{name:"Details",exact:true}).click();
+    await customer.selectOption({label:"Avery Morgan"});
     await dialog(page).getByLabel("Status",{exact:true}).selectOption("accepted");
     const intake=await save(page,"Save changes");
+    expect(intake.customer_id).toBe(fixture.ids.member);
+    const details = await page.request.get("/api/record?id="+intake.id);
+    expect(details.ok()).toBeTruthy();
+    const {messages} = await details.json() as {messages:MessageRow[]};
+    const receipts = messages.filter(message=>message.subject==="Maintenance request received");
+    expect(receipts).toHaveLength(1);
+    expect(receipts[0].recipient).toBe(fixture.guestEmail);
+    expect(receipts[0].body.endsWith(new URL(portal).pathname)).toBe(true);
+    await signIn(page);
+    await page.goto("/workspace?record="+intake.id);
     await dialog(page).getByRole("button",{name:"Create linked work order"}).click();
+    const inheritedOnCreate = dialog(page).getByRole("textbox",{name:"Customer",exact:true});
+    await expect(inheritedOnCreate).toHaveValue("From the originating request");
+    await expect(inheritedOnCreate).toHaveAttribute("readonly","");
     const createdOrder = await save(page,"Create work order");
+    expect(createdOrder.customer_id).toBe(fixture.ids.member);
     await page.goto("/workspace?record="+createdOrder.id);
+    const inheritedCustomer = dialog(page).getByRole("textbox",{name:"Customer",exact:true});
+    await expect(inheritedCustomer).toHaveValue("Avery Morgan");
+    await expect(inheritedCustomer).toHaveAttribute("readonly","");
+    await expect(inheritedCustomer).toHaveAccessibleDescription("Change the customer on the originating maintenance request.");
+    const originatingRequest = dialog(page).getByRole("textbox",{name:"Originating maintenance request",exact:true});
+    await expect(originatingRequest).toHaveValue(intake.title);
+    await expect(originatingRequest).toHaveAttribute("readonly","");
     await dialog(page).getByLabel("Status",{exact:true}).selectOption("awaiting_approval");
     await dialog(page).getByLabel("Requested approval amount",{exact:true}).fill("95");
     await save(page,"Save changes");
@@ -475,16 +523,22 @@ testWithGuest("suite account combines prior tenancies and posted charges within 
       account_balance:12500,balance_date:"2025-09-30"}});
   const order=await put({kind:"ticket",title:"Prior tenant door repair",status:"closed",customer_id:prior,location_id:site,
     data:{unit,billable:true,approved_amount_cents:9500}});
+  const olderRequest=await put({kind:"request",title:"Earlier repair request",status:"resolved",
+    customer_id:fixture.ids.other,location_id:site,data:{unit}});
   await put({kind:"work_cost",title:"Door repair materials",status:"posted",location_id:site,parent_id:order,amount_cents:8500});
   await put({kind:"work_cost",title:"Voided repair cost",status:"void",location_id:site,parent_id:order,amount_cents:9600});
   await signIn(page,"staff@example.test");
   const account=await page.request.get("/api/maintenance/account?id="+unit);
   expect(account.ok(),await account.text()).toBeTruthy();
-  expect(await account.json()).toMatchObject({
+  const history=await account.json();
+  expect(history).toMatchObject({
     tenants:expect.arrayContaining([expect.objectContaining({name:"Morgan Design Office",emergency:"Taylor Nguyen"})]),
     occupancy:[expect.objectContaining({id:lease,invoice:"EXT-1104",balance:12500})],
-    work:expect.arrayContaining([expect.objectContaining({id:order,billback:8500})]),
+    work:expect.arrayContaining([expect.objectContaining({id:order,billback:8500}),expect.objectContaining({id:olderRequest,tenant:""})]),
   });
+  expect(history.tenants).not.toEqual(expect.arrayContaining([expect.objectContaining({id:fixture.ids.other})]));
+  expect((await page.request.get("/api/maintenance/account?id="+fixture.ids.other)).status()).toBe(404);
+  expect((await page.request.get("/api/maintenance/account?id="+fixture.ids.member)).ok()).toBeTruthy();
   expect((await page.request.get("/api/maintenance/account?id="+fixture.ids.otherUnit)).status()).toBe(404);
   await page.goto("/workspace?record="+unit);
   await dialog(page).getByRole("button",{name:"View account history",exact:true}).click();
@@ -580,4 +634,117 @@ testWithGuest("property-specific work types stay attached after the property ret
   expect(linked.data.work_type).toBe("Door access");
   const newRequest=await guest.request.post("/api/intake",{data:{...ticket,requestId:randomUUID()}});
   expect(newRequest.status()).toBe(400);
+});
+
+test("public pages are discoverable and utility pages request no indexing",async ({page,baseURL})=>{
+  await page.goto("/");
+  const homeTitle = await page.title();
+  const description = page.locator('head meta[name="description"]');
+  const homeDescription = await description.getAttribute("content");
+  const robots = page.locator('meta[name="robots"]');
+  await expect(robots).toHaveCount(0);
+  await expect(page.locator(".landing-services a")).toHaveAttribute("href","/request");
+  for (const path of ["/request","/request?mode=ticket"]) {
+    await page.goto(path);
+    await expect(page).toHaveTitle(/Request maintenance/);
+    expect(await page.title()).not.toBe(homeTitle);
+    expect(await description.getAttribute("content")).not.toBe(homeDescription);
+    await expect(page.locator('link[rel="canonical"]')).toHaveAttribute("href",new URL("/request",baseURL).href);
+    await expect(robots).toHaveCount(0);
+  }
+  for (const path of ["/sign-in","/sign-in?expired=1","/workspace","/workspace/print","/portal/invalid"]) {
+    const response = await page.request.get(path,{headers:{"user-agent":"Googlebot"}});
+    expect(response.ok()).toBeTruthy();
+    expect(await response.text()).toMatch(/<meta name="robots" content="noindex, nofollow"/);
+  }
+});
+
+
+testWithGuest("a valid intake retry keeps its original link and notifications",async ({page,guest})=>{
+  await signIn(page);
+  async function put(draft:Record<string,unknown>) {
+    const response = await page.request.post("/api/record",{data:draft});
+    expect(response.ok(),await response.text()).toBeTruthy();
+    return await response.json() as AppRecord;
+  }
+  const property = await put({kind:"location",title:"Intake test property",status:"active",
+    data:{timezone:zone,email:"intake-alert@example.test",after_hours_email:"intake-alert@example.test"}});
+  const suite = await put({kind:"unit",title:"Intake test suite",status:"active",
+    data:{location:property.id,unit_type:"Executive suite",customer:fixture.ids.member,public:true}});
+  const submission = {requestId:randomUUID(),mode:"ticket",offer:suite.id,name:"Synthetic requester",email:fixture.guestEmail,
+    data:{priority:"Routine",description:"Check the door."}};
+  async function submit(data:typeof submission) {
+    const response = await guest.request.post("/api/intake",{data});
+    expect(response.ok(),await response.text()).toBeTruthy();
+    return await response.json() as {id:string;portal:string};
+  }
+  async function details(id:string) {
+    const response = await page.request.get("/api/record?id="+id);
+    expect(response.ok()).toBeTruthy();
+    return await response.json() as {messages:MessageRow[]};
+  }
+  const saved = await submit(submission);
+  const {admin,must} = await import("../../lib/database");
+  const db = admin();
+  const record = must(await db.from("app_records").select("*").eq("id",saved.id).single()) as AppRecord;
+  expect(record.customer_id).toBeNull();
+  await put({id:record.id,kind:"request",title:record.title,version:record.version,data:{priority:"Urgent"}});
+  const hidden = await put({id:suite.id,kind:"unit",title:suite.title,version:suite.version,data:{public:false}});
+  expect(await submit(submission)).toEqual(saved);
+  const {messages} = await details(saved.id);
+  expect(messages.map(item=>item.subject)).toEqual(["Maintenance request received"]);
+  const links = must(await db.from("app_portal_links").select("record_id").eq("record_id",saved.id));
+  expect(links).toHaveLength(1);
+
+  await put({id:suite.id,kind:"unit",title:suite.title,version:hidden.version,data:{public:true}});
+  const signInResponse = await guest.request.post("/api/auth",{data:{command:"password",email:fixture.guestEmail,password:fixture.password}});
+  expect(signInResponse.ok()).toBeTruthy();
+  const urgent = {...submission,requestId:randomUUID(),email:"verified-receipt@example.test",
+    data:{...submission.data,priority:"Urgent"}};
+  const verified = await submit(urgent);
+  expect(await submit(urgent)).toEqual(verified);
+  const associated = must(await db.from("app_records").select("customer_id").eq("id",verified.id).single());
+  expect(associated?.customer_id).toBe(fixture.ids.member);
+  expect((await guest.request.get("/api/record?id="+verified.id)).status()).toBe(200);
+  expect((await guest.request.get("/api/record?id="+saved.id)).status()).toBe(404);
+  const notices = await details(verified.id);
+  expect(notices.messages.map(item=>item.subject).sort()).toEqual(["Maintenance request received","Urgent maintenance request"]);
+  expect(notices.messages.find(item=>item.subject==="Maintenance request received")?.recipient).toBe(urgent.email);
+});
+
+
+testWithGuest("legacy request links keep guest access and require account confirmation",async ({page,guest})=>{
+  const {admin,must} = await import("../../lib/database");
+  const {newToken,tokenHash} = await import("../../lib/intake");
+  const db = admin();
+  const scope = {location_id:fixture.ids.site,customer_id:fixture.ids.member,data:{unit:fixture.ids.offer}};
+  const earlier = must(await db.from("app_records").insert({...scope,kind:"request",title:"Earlier synthetic intake",
+    status:"accepted"}).select("id").single());
+  if (!earlier) throw new Error("Could not prepare the legacy request.");
+  const work = must(await db.from("app_records").insert({...scope,kind:"ticket",title:"Earlier synthetic work",
+    status:"scheduled",parent_id:earlier.id}).select("id").single());
+  if (!work) throw new Error("Could not prepare the legacy work order.");
+  const tracking = newToken();
+  must(await db.from("app_intake").insert({id:randomUUID(),bucket:"legacy-browser-fixture",record_id:earlier.id}));
+  must(await db.from("app_portal_links").insert({token_hash:tokenHash(tracking),record_id:earlier.id,
+    expires_at:new Date(Date.now()+60000).toISOString()}));
+  const pending = must(await db.from("app_messages").insert({record_id:work.id,channel:"email",
+    recipient:fixture.guestEmail,subject:"Earlier pending notice",body:"Synthetic follow-up."}).select("id").single());
+  if (!pending) throw new Error("Could not prepare the legacy notice.");
+
+  const signInResponse = await guest.request.post("/api/auth",{data:{command:"password",email:fixture.guestEmail,password:fixture.password}});
+  expect(signInResponse.ok()).toBeTruthy();
+  expect((await guest.request.get("/api/record?id="+earlier.id)).status()).toBe(404);
+  expect((await guest.request.get("/api/record?id="+work.id)).status()).toBe(404);
+  expect((await guest.request.post("/api/share",{data:{id:earlier.id}})).status()).toBe(404);
+  const portal = await guest.request.get("/api/portal?token="+tracking);
+  expect(portal.ok()).toBeTruthy();
+  expect((await portal.json()).linkedWork).toEqual(expect.arrayContaining([expect.objectContaining({title:"Earlier synthetic work"})]));
+
+  await signIn(page);
+  await expect.poll(async()=>{
+    const run = await page.request.post("/api/outbox/run",{data:{}});
+    expect(run.ok()).toBeTruthy();
+    return must(await db.from("app_messages").select("status").eq("id",pending.id).single())?.status;
+  }).toBe("suppressed");
 });

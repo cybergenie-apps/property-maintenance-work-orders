@@ -105,6 +105,7 @@ function LineItems({id,value,change}:{id:string;value:unknown;change:(value:unkn
 
 export function FieldInput({field,value,change,records,people,choices,timezone,prefix="field"}:FieldProps) {
   const id = prefix + "-" + field.key;
+  const hintId = field.hint ? id + "-hint" : undefined;
   const input = (typeof value === "string" || typeof value === "number") ? String(value) : "";
   const options = choices ?? ((field.type === "person"||field.type==="people") ? (people ?? []).map((person) => ({id:person.id,title:person.name}))
     : (records ?? []).filter((row) => row.kind === field.target && !["archived","inactive"].includes(row.status))
@@ -138,9 +139,9 @@ export function FieldInput({field,value,change,records,people,choices,timezone,p
   const type = types[field.type as keyof typeof types] ?? "text";
   return <label htmlFor={id} className={"field"+(field.type === "textarea" ? " wide" : "")}>
     <span>{field.label}{field.required ? <span className="required" aria-hidden="true"> *</span> : null}</span>
-    {field.type === "textarea" ? <textarea id={id} aria-label={field.label} rows={3} value={input} required={field.required} maxLength={6000}
+    {field.type === "textarea" ? <textarea id={id} aria-label={field.label} aria-describedby={hintId} rows={3} value={input} required={field.required} maxLength={6000}
       onChange={(event) => change(event.target.value)}/>
-    : ["select","reference","person"].includes(field.type) ? <select id={id} aria-label={field.label} required={field.required} value={input}
+    : ["select","reference","person"].includes(field.type) ? <select id={id} aria-label={field.label} aria-describedby={hintId} required={field.required} value={input}
       onChange={(event) => change(event.target.value)}>
       <option value="">Choose an option</option>
       {(field.type === "select" ? (field.choices ?? []).map((item) => ({id:item,title:item})) : options).map((item) =>
@@ -149,12 +150,12 @@ export function FieldInput({field,value,change,records,people,choices,timezone,p
     </select>
     : <div className={field.type === "money" ? "currency-field" : undefined}>
       {field.type === "money" ? <span aria-hidden="true">$</span>:null}
-      <input id={id} aria-label={field.label} type={type} value={valueForDisplay} required={field.required}
+      <input id={id} aria-label={field.label} aria-describedby={hintId} type={type} value={valueForDisplay} required={field.required}
         min={field.min} max={field.max} maxLength={field.type === "text" ? 300 : undefined}
         step={field.type === "integer" ? 1 : field.type === "money" || field.type === "percent" ? 0.01 : undefined}
         onChange={(event) => change(event.target.value)}/>
     </div>}
-    {field.hint ? <small>{field.hint}</small> : null}
+    {field.hint ? <small id={hintId}>{field.hint}</small> : null}
   </label>;
 }
 

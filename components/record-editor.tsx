@@ -16,7 +16,7 @@ import { allowedStates, isOperator, labelFor, numberValue, stringValue } from "@
 import { allowedPayments } from "@/lib/payment-rules";
 import { centsInput, fieldToDraft } from "@/lib/validation";
 import {
-  defaultValue, displayDate, displayDetail, Failure, FieldInput, Glyph, lineItems, messageOf, Money, requestJson, sendFile, Status,
+  type Choice, defaultValue, displayDate, displayDetail, Failure, FieldInput, Glyph, lineItems, messageOf, Money, requestJson, sendFile, Status,
 } from "./ui";
 
 type Props = {
@@ -24,12 +24,13 @@ type Props = {
   onClose:()=>void;onSave:(row:AppRecord)=>Promise<void>;onConvert:(row:AppRecord,action:Conversion)=>void;
   onOpen:(row:AppRecord)=>void;reload:()=>Promise<unknown>;
 };
-type Details = {feedback?:{rating:number|null}|null;files:FileRow[];events:EventRow[];messages:MessageRow[];payments:Charge[];creditsUsed?:number;view?:PortalView};
+type Details = {feedback?:{rating:number|null}|null;files:FileRow[];events:EventRow[];messages:MessageRow[];payments:Charge[];creditsUsed?:number;view?:PortalView;requestTenants?:Choice[]|null;inheritsRequestAccount?:boolean;inheritedCustomer?:string|null};
 type Checkout = {payment:string;amount:number;mode:"demo" | "stripe";url:string|null};
 
 function beginning(entity:Entity,record?:AppRecord,initial?:RecordDraft) {
-  return {...Object.fromEntries(entity.fields.map((field) => [field.key,record?.data[field.key] !== undefined
-    ? fieldToDraft(field,record.data[field.key]) : defaultValue(field)])),...initial?.data};
+  const fields = Object.fromEntries(entity.fields.map((field) => [field.key,record?.data[field.key] !== undefined
+    ? fieldToDraft(field,record.data[field.key]) : defaultValue(field)]));
+  return {...fields,...(record?.kind === "request" ? {customer:record.customer_id,location:record.location_id} : {}),...initial?.data};
 }
 
 export function RecordEditor({entity,record,initial,records,people,profile,zone,mode,onClose,onSave,onConvert,onOpen,reload}:Props) {
@@ -39,6 +40,7 @@ export function RecordEditor({entity,record,initial,records,people,profile,zone,
   const [status,setStatus] = useState(record?.status ?? initial?.status ?? entity.states[0]);
   const [data,setData] = useState<Record<string,unknown>>(() => beginning(entity,record,initial));
   const [detail,setDetail] = useState<Details|null>(null);
+  const [origin,setOrigin] = useState<{id:string;publicRequest:boolean}|null>(null);
   const [loading,setLoading] = useState(false);
   const [busy,setBusy] = useState(false);
   const [error,setError] = useState("");
@@ -61,6 +63,26 @@ export function RecordEditor({entity,record,initial,records,people,profile,zone,
   const refZone = records.find(({id}) => id === data.location)?.data.timezone ?? record?.data.timezone;
   const timeZone = stringValue(refZone) || zone;
   const id = record?.id;
+  const requestScopeChanged = stringValue(data.unit)!==stringValue(record?.data.unit) ||
+    stringValue(data.location)!==stringValue(record?.location_id);
+  const requestTenants = detail?.requestTenants ?? (record?.kind==="request" && !detail ? [] : undefined);
+  const tenantChoices = requestTenants && (requestScopeChanged ? [] : requestTenants);
+  const legacyRequestLink = !!detail?.requestTenants && !!record?.customer_id &&
+    record.data.request_verified_customer!==record.customer_id;
+  const hasRequesterEmail = record?.kind==="request" && !!record.data.requester_email;
+  const linkedOrigin = record?.kind==="ticket" && !!record.parent_id;
+  const verifiedOrigin = linkedOrigin && detail?.inheritsRequestAccount===true;
+  const fixedOrigin = linkedOrigin && (!detail || verifiedOrigin);
+  const selectedOrigin = entity.key==="ticket" && !fixedOrigin ? stringValue(data.request) : "";
+  const draftOrigin = selectedOrigin!==record?.parent_id ? selectedOrigin : "";
+  const draftOriginStatus = origin?.id===draftOrigin ? origin.publicRequest : null;
+  const inheritedCustomerField = fixedOrigin || !!draftOrigin && draftOriginStatus!==false;
+  const resolvedInheritance = verifiedOrigin || draftOriginStatus===true;
+  let tenantHint = "Confirm the tenant before linking their account.";
+  if (requestScopeChanged) tenantHint = "Save the location and suite before selecting a tenant.";
+  else if (legacyRequestLink) {
+    tenantHint = "To verify the existing link, clear the customer and save. Then select the confirmed tenant.";
+  }
 
   useEffect(() => {
     const el = dialog.current;
@@ -75,6 +97,14 @@ export function RecordEditor({entity,record,initial,records,people,profile,zone,
     }
     return () => {current = false;};
   },[id,record?.version]);
+  useEffect(() => {
+    if (!draftOrigin || !operator) return;
+    let current = true;
+    requestJson<Details>("record?id="+draftOrigin)
+      .then(result=>{if(current)setOrigin({id:draftOrigin,publicRequest:Array.isArray(result.requestTenants)});})
+      .catch(error=>{if(current)setError(messageOf(error));});
+    return ()=>{current=false;};
+  },[draftOrigin,operator]);
   async function run<T>(work:()=>Promise<T>) {
     setBusy(true);setError("");setNotice("");
     try {return await work();}
@@ -91,7 +121,9 @@ export function RecordEditor({entity,record,initial,records,people,profile,zone,
     const allowed = operator ? data : Object.fromEntries(Object.entries(data)
       .filter(([key])=>["starts_at","ends_at","resolution","procedure_results"].includes(key)));
     const item = await run(() => requestJson<AppRecord>("record",{id,kind:entity.key,title,status,version:record?.version,
-      data:{...allowed,...(completion.length?{completion_answers:answers}:{})}}));
+      data:{...allowed,...(operator && resolvedInheritance ? {customer:""} : {}),
+        ...(operator && verifiedOrigin ? {request:record?.parent_id} : {}),
+        ...(completion.length?{completion_answers:answers}:{})}}));
     if (!item) return;
     setStatus(item.status);setTitle(item.title);setData(beginning(entity,item));setNotice("Saved.");
     await onSave(item);
@@ -190,10 +222,32 @@ export function RecordEditor({entity,record,initial,records,people,profile,zone,
                 .map(item=><option value={item} key={item}>{labels.get(item)?.label||labelFor(item)}</option>)}</select></label>
             {entity.fields.filter((field)=>!["procedure_results","procedure_owners"].includes(field.key) &&
               (!["require_closeout_signoff","work_types"].includes(field.key)||managesPolicy) &&
-              (field.key!=="work_type"||workTypes.length>0) && (operator || ["starts_at","ends_at","resolution"].includes(field.key))).map((field)=><FieldInput key={field.key}
-              field={field.key==="work_type"?{...field,type:"select",choices:workTypes}:field} timezone={timeZone}
-              value={data[field.key]} records={records} people={people}
-              change={(value)=>setData((before)=>({...before,[field.key]:value,...(field.key==="location"?{work_type:""}:{})}))}/>)}
+              (field.key!=="work_type"||workTypes.length>0) && (operator || ["starts_at","ends_at","resolution"].includes(field.key))).map((field)=>{
+              const customerField = field.key==="customer";
+              if (customerField && inheritedCustomerField || field.key==="request" && fixedOrigin) {
+                const ref = customerField ? detail?.inheritedCustomer : record?.parent_id;
+                const checking = customerField && (fixedOrigin ? !detail : draftOriginStatus===null);
+                const name = checking ? "Checking the originating request" :
+                  customerField && (!fixedOrigin || requestScopeChanged) ? "From the originating request" :
+                  records.find(row=>row.id===ref)?.title ?? (ref ? "Linked record" : "No verified tenant");
+                const hint = customerField && !checking;
+                return <label key={field.key} className="field">
+                  <span>{field.label}</span>
+                  <input aria-label={field.label} aria-describedby={hint ? "work-order-account-hint" : undefined}
+                    value={name} readOnly/>
+                  {hint ? <small id="work-order-account-hint">Change the customer on the originating maintenance request.</small> : null}
+                </label>;
+              }
+              return <FieldInput key={field.key}
+              field={field.key==="work_type"?{...field,type:"select",choices:workTypes}:
+                field.key==="customer" && detail?.requestTenants ? {...field,hint:tenantHint} : field}
+              timezone={timeZone} value={data[field.key]} records={records} people={people}
+              choices={field.key==="customer" ? tenantChoices : undefined}
+              change={(value)=>setData((before)=>({...before,[field.key]:value,
+                ...(field.key==="location"?{work_type:""}:{}),
+                ...(detail?.requestTenants && ["location","unit"].includes(field.key) && value!==before[field.key]
+                  ? {customer:""} : {})}))}/>;
+            })}
             {operator && priced.length && entity.fields.some((field)=>field.key==="line_items") ? <div className="field wide">
               <label htmlFor="price-book-select">Use the price book</label>
               <div className="actions"><select id="price-book-select" value={priceItem} onChange={(event)=>setPriceItem(event.target.value)}>
@@ -239,6 +293,14 @@ export function RecordEditor({entity,record,initial,records,people,profile,zone,
         {record?.kind==="pass" && detail?.creditsUsed!==undefined ?
           <p className="notice">{detail.creditsUsed} class credits used{record.data.unlimited ? " · Unlimited pass" :
             " · "+Math.max(0,numberValue(record.data.credits)-detail.creditsUsed)+" remaining"}.</p>:null}
+        {operator && record?.kind==="request" && record.data.requester_email ? <section className="pad-divider panel-gap">
+          <h3>Submitted contact</h3>
+          <dl className="read-grid">
+            <div><dt>Name</dt><dd>{stringValue(record.data.requester_name)}</dd></div>
+            <div><dt>Email</dt><dd>{stringValue(record.data.requester_email)}</dd></div>
+            {record.data.requester_phone ? <div><dt>Phone</dt><dd>{stringValue(record.data.requester_phone)}</dd></div> : null}
+          </dl>
+        </section> : null}
         {requester.length?<section className="pad-divider panel-gap"><h3>Answers from requester</h3>
           <dl className="read-grid">{requester.map(field=><div key={field.key}>
             <dt>{field.label}</dt><dd>{answersOf(record?.data.request_answers)[field.key]||"—"}</dd></div>)}</dl>
@@ -321,14 +383,20 @@ export function RecordEditor({entity,record,initial,records,people,profile,zone,
           <h3>Send a reminder or update</h3>
           <form onSubmit={send}>
             <div className="form-grid">
-              <label className="field"><span>Channel</span><select name="channel"><option value="email">Email</option><option value="sms">SMS</option></select></label>
+              <div className="field">
+                <label className="field-label" htmlFor="record-message-channel">Channel</label>
+                <select id="record-message-channel" name="channel"><option value="email">Email</option><option value="sms">SMS</option></select>
+              </div>
               <label className="field"><span>Send at (optional)</span><input type="datetime-local" name="due"/></label>
               <label className="field wide"><span>Subject</span><input name="subject" defaultValue={"Update on "+record.title} required maxLength={150}/></label>
-              <label className="field wide"><span>Message</span><textarea name="body" required rows={3} maxLength={3200}/>
-                <small>SMS is limited to 1,600 characters including the customer link and opt-out text.</small></label>
+              <div className="field wide">
+                <label className="field-label" htmlFor="record-message-body">Message</label>
+                <textarea id="record-message-body" name="body" required rows={3} maxLength={3200} aria-describedby="record-message-length"/>
+                <small id="record-message-length">SMS is limited to 1,600 characters including the customer link and opt-out text.</small>
+              </div>
               <label className="toggle-line wide"><input name="link" type="checkbox" defaultChecked/><span>Include customer link</span></label>
             </div>
-            <div className="actions"><button className="button primary" disabled={busy||!record.customer_id} type="submit">Queue message</button>
+            <div className="actions"><button className="button primary" disabled={busy||((!record.customer_id || legacyRequestLink) && !hasRequesterEmail)} type="submit">Queue message</button>
               {mode==="demo"?<button type="button" className="button subtle" disabled={busy} onClick={()=>{
                 void run(async()=>{setLoading(true);try{await requestJson("outbox/run",{});await updateDetails();setNotice("Local queue processed.");}
                 finally{setLoading(false);}});

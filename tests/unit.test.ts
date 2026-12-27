@@ -1,6 +1,8 @@
 import { prepareTwilioSms, submitTwilioSms, twilioInboundMessageTime } from "../lib/twilio";
 import { deadlineStatus } from "../lib/deadlines";
+import { tenantAccount } from "../lib/tenant-account";
 import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
 import test from "node:test";
 import { definition } from "../lib/definition";
 import type { AppDefinition, Entity } from "../lib/model";
@@ -191,4 +193,80 @@ test("Twilio consent uses the verified inbound Message resource time", async (t)
   assert.equal(await twilioInboundMessageTime(message.sid, message.from), null);
   response = new Response(null, { status: 503 });
   assert.equal(await twilioInboundMessageTime(message.sid, message.from), null);
+});
+
+test("work alone cannot reveal an unrelated tenant in property-scoped account history",async t=>{
+  const environment = {
+    NEXT_PUBLIC_SUPABASE_URL:"http://127.0.0.1:1",
+    NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY:"synthetic-public",
+    SUPABASE_SERVICE_ROLE_KEY:"synthetic-service",
+  };
+  const previous = Object.fromEntries(Object.keys(environment).map(key=>[key,process.env[key]]));
+  Object.assign(process.env,environment);
+  t.after(()=>{
+    for (const [key,value] of Object.entries(previous)) {
+      if (value===undefined) delete process.env[key];
+      else process.env[key]=value;
+    }
+  });
+  const [property,suite,current,former,unrelated,lease,work] = Array.from({length:7},()=>randomUUID());
+  const rows: Array<Record<string,unknown> & {data:Record<string,unknown>}> = [
+    {id:property,kind:"location",title:"Test property",data:{}},
+    {id:suite,kind:"unit",title:"Test suite",status:"active",location_id:property,customer_id:current,data:{}},
+    {id:current,kind:"customer",title:"Current tenant",data:{}},
+    {id:former,kind:"customer",title:"Former tenant",data:{emergency_contact:"Former fixture contact"}},
+    {id:unrelated,kind:"customer",title:"Unrelated tenant",data:{emergency_contact:"Other fixture contact"}},
+    {id:lease,kind:"occupancy",title:"Prior tenancy",status:"ended",parent_id:suite,location_id:property,customer_id:former,data:{}},
+    {id:work,kind:"request",title:"Earlier repair",status:"resolved",location_id:property,customer_id:unrelated,data:{unit:suite}},
+  ];
+  t.mock.method(globalThis,"fetch",async (input:string | URL | Request)=>{
+    const url = new URL(input instanceof Request ? input.url : input);
+    assert.equal(url.origin,environment.NEXT_PUBLIC_SUPABASE_URL);
+    assert.equal(url.pathname,"/rest/v1/app_records");
+    let matching = rows;
+    for (const [column,expression] of url.searchParams) {
+      if (["select","order","limit"].includes(column)) continue;
+      const separator = expression.indexOf(".");
+      const operator = expression.slice(0,separator);
+      const expected = expression.slice(separator+1);
+      const options = operator==="in" ? expected.slice(1,-1).split(",") : [expected];
+      assert.ok(["eq","neq","in"].includes(operator),"Unexpected history fixture filter");
+      matching = matching.filter(row=>{
+        const value = column==="data->>unit" ? row.data.unit : row[column];
+        return options.includes(String(value)) !== (operator==="neq");
+      });
+    }
+    return Response.json(matching.slice(0,Number(url.searchParams.get("limit") ?? matching.length)));
+  });
+
+  const staff = {id:randomUUID(),name:"Scoped test staff",role:"staff" as const,active:true,location_id:property,customer_id:null};
+  const history = await tenantAccount(staff,suite);
+  assert.deepEqual(history.tenants.map(entry=>entry.id),[current,former]);
+  assert.equal(history.work.find(row=>row.id===work)?.tenant,"");
+  await assert.rejects(tenantAccount(staff,unrelated),{status:404});
+  assert.equal((await tenantAccount(staff,current)).tenants[0]?.id,current);
+  assert.equal((await tenantAccount(staff,former)).tenants[0]?.emergency,"Former fixture contact");
+  for (const row of rows.filter(row=>row.id===suite || row.id===lease)) row.status = "archived";
+  assert.deepEqual((await tenantAccount(staff,suite)).tenants.map(entry=>entry.id),[current,former]);
+  assert.equal((await tenantAccount(staff,current)).tenants[0]?.id,current);
+  assert.equal((await tenantAccount(staff,former)).tenants[0]?.id,former);
+});
+
+test("public request metadata uses the configured origin and sign-in requests no indexing", async () => {
+  const request = await import("../app/request/page");
+  const signIn = await import("../app/sign-in/page");
+  const previous = process.env.APP_URL;
+  try {
+    process.env.APP_URL = "https://installation.example.test";
+    const metadata = await request.generateMetadata();
+    assert.match(String(metadata.title), /request maintenance/i);
+    assert.match(String(metadata.description), /track/i);
+    assert.equal(metadata.alternates?.canonical, "https://installation.example.test/request");
+    delete process.env.APP_URL;
+    assert.equal((await request.generateMetadata()).alternates?.canonical, undefined);
+    assert.deepEqual(signIn.metadata.robots, {index:false,follow:false});
+  } finally {
+    if (previous === undefined) delete process.env.APP_URL;
+    else process.env.APP_URL = previous;
+  }
 });

@@ -5,7 +5,7 @@ import { createHash, createHmac, randomBytes, randomUUID } from "node:crypto";
 import type { Intake, AppRecord, FieldValue, Profile, PublicOffer, PortalView, RecordData } from "./model";
 import { labelFor, numberValue, stringValue } from "./model";
 import { admin, first, must, type AdminClient } from "./database";
-import { assertReader, copiedValue, definition, entityFor, prepareRecord, recordById, writePrepared } from "./records";
+import { assertAccountReader, copiedValue, definition, entityFor, isPublicMaintenanceRequest, prepareRecord, recordById, writePrepared } from "./records";
 import { AppError, e164, type IntakeInput } from "./validation";
 import { allowedPayments } from "./payment-rules";
 
@@ -72,7 +72,7 @@ export async function portalRecord(db: AdminClient, token: string) {
 export async function createPortalLink(profile: Profile, id: string) {
   const db = admin();
   const row = await recordById(db,id);
-  assertReader(profile,row);
+  await assertAccountReader(db,profile,row);
   if (profile.role === "vendor") throw new AppError("A manager can share a customer link.",403,"ACCESS");
   if (entityFor(row.kind).section !== "operations") throw new AppError("Choose a workflow record to share.");
   const token = newToken();
@@ -86,9 +86,20 @@ function inputValue(value: unknown): FieldValue {
   return null;
 }
 
-export async function submitIntake(input: IntakeInput) {
+export async function submitIntake(input: IntakeInput,profile?:Profile|null) {
   const db = admin();
   const mode = modeFor(input.mode);
+  const fingerprint = createHmac("sha256",linkSecret()).update(input.email).digest("hex");
+  const token = createHmac("sha256",linkSecret()).update(input.requestId + ":" + fingerprint).digest("base64url");
+  const portal = "/portal/" + token;
+  if (mode.kind === "request") {
+    const prior = must(await db.from("app_intake").select("record_id").eq("id",input.requestId)
+      .eq("bucket",fingerprint).maybeSingle());
+    if (prior) {
+      const row = await recordById(db,prior.record_id);
+      return {portal,status:row.status,id:row.id};
+    }
+  }
   const entity = entityFor(mode.kind);
   const data = Object.fromEntries(Object.entries(input.data).filter(([key]) => mode.fields.includes(key)));
   const offer = input.offer ? await recordById(db,input.offer) : null;
@@ -161,8 +172,6 @@ export async function submitIntake(input: IntakeInput) {
   if (mode.kind === "pass" && offer?.amount_cents === 0) status = "active";
   const rawTitle = input.title || (offer ? (mode.title ?? entity.label) + " · " + offer.title : entity.label + " from " + input.name);
   const title = rawTitle.slice(0,180);
-  const fingerprint = createHmac("sha256",linkSecret()).update(input.email).digest("hex");
-  const token = createHmac("sha256",linkSecret()).update(input.requestId + ":" + fingerprint).digest("base64url");
   const phone = input.phone ? e164(input.phone) : "";
   if (input.phone && !phone) throw new AppError("Enter a valid phone number with country code.");
   if (input.smsConsent && !phone) throw new AppError("Enter a mobile number to receive text updates.");
@@ -170,7 +179,10 @@ export async function submitIntake(input: IntakeInput) {
     const prepared = await prepareRecord(db,{id:randomUUID(),kind:mode.kind,title,status:nextStatus,data});
     Object.assign(prepared.row.data,requestForm);
     return first(must(await db.rpc("app_create_intake",{
-      p_key:input.requestId,p_bucket:fingerprint,p_contact:{name:input.name,email:input.email,phone,sms_consent:input.smsConsent},
+      p_key:input.requestId,p_bucket:fingerprint,p_contact:{
+        name:input.name,email:input.email,phone,sms_consent:input.smsConsent,
+        ...(mode.kind==="request" && profile?.role==="customer" ? {profile_id:profile.id} : {}),
+      },
       p_row:prepared.row,p_resources:prepared.resources,p_quantity:prepared.quantity,p_credit:prepared.credit,
       p_token_hash:tokenHash(token),p_token_expires:new Date(Date.now()+30*86400000).toISOString(),
     })) as AppRecord | AppRecord[]);
@@ -183,7 +195,7 @@ export async function submitIntake(input: IntakeInput) {
       row = await run("waitlisted");
     } else throw error;
   }
-  return {portal:"/portal/"+token,status:row.status,id:row.id};
+  return {portal,status:row.status,id:row.id};
 }
 
 export async function portalView(db: AdminClient, row: AppRecord): Promise<PortalView> {
@@ -206,8 +218,15 @@ export async function portalView(db: AdminClient, row: AppRecord): Promise<Porta
   }
   data.timezone = row.data.timezone ?? null;
   data.payment_status = row.data.payment_status ?? null;
-  const work = row.kind==="request" ? must(await db.from("app_records").select("title,status,starts_at,data")
-    .eq("kind","ticket").eq("parent_id",row.id).order("created_at")) as AppRecord[] : [];
+  const publicIntake = await isPublicMaintenanceRequest(db,row);
+  let work:AppRecord[] = [];
+  if (row.kind==="request" && (!publicIntake || row.location_id && row.data.unit)) {
+    const query = db.from("app_records").select("title,status,starts_at,data")
+      .eq("kind","ticket").eq("parent_id",row.id).order("created_at");
+    if (publicIntake) query.eq("location_id",row.location_id);
+    work = must(await query) as AppRecord[];
+    if (publicIntake) work = work.filter(item=>!item.data.unit || item.data.unit===row.data.unit);
+  }
   const preferences=["request","ticket"].includes(row.kind)?await contactPreference(db,row.id):null;
   return {
     ...(["request","ticket"].includes(row.kind)?{

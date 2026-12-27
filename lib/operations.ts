@@ -5,7 +5,7 @@ import { admin, first, integrationsMode, must } from "./database";
 import type { AppRecord, Charge, EventRow, FileRow, MessageRow, Profile, RecordDraft } from "./model";
 import { canView, isOperator, stringValue } from "./model";
 import { createPortalLink, portalRecord, portalView } from "./intake";
-import { assertManager, assertOperator, assertReader, copiedValue, definition, entityFor, prepareRecord, recordById, writePrepared } from "./records";
+import { assertAccountReader, assertManager, assertOperator, assertReader, copiedValue, definition, entityFor, isPublicMaintenanceRequest, maintenanceAccountAllowed, prepareRecord, recordById, writePrepared } from "./records";
 import { AppError, draftSchema, fieldToDraft, parse } from "./validation";
 import { csvCell, readCsv } from "./csv";
 import { queueMessage, queueUpdate } from "./messages";
@@ -18,7 +18,7 @@ export function stableUuid(value:string) {
 export async function recordDetails(profile:Profile,id:string) {
   const db = admin();
   const row = await recordById(db,id);
-  assertReader(profile,row);
+  await assertAccountReader(db,profile,row);
   const files = must(await db.from("app_files").select("id,filename,mime,created_at,procedure_step")
     .eq("record_id",id).order("created_at",{ascending:false}).limit(30)) as FileRow[];
   if (profile.role === "customer") return {view:await portalView(db,row),files:[],events:[],messages:[],payments:[]};
@@ -32,7 +32,14 @@ export async function recordDetails(profile:Profile,id:string) {
     db.from("app_credit_uses").select("pass_id").eq("pass_id",id).eq("cycle",row.data.credit_cycle ?? 0),
   ]);
   const feedback=["request","ticket"].includes(row.kind)?await contactPreference(db,row.id):null;
-  return {files,events,feedback,messages:must(messageResult) as MessageRow[],
+  const requestTenants = await isPublicMaintenanceRequest(db,row) ? must(await db.rpc("app_request_tenants",{
+    p_unit:row.data.unit ?? null,p_property:row.location_id,p_timezone:row.data.timezone ?? null,
+    p_staff_property:profile.role==="staff" ? profile.location_id : null,
+  })) as {id:string;title:string}[] : null;
+  const inheritsRequestAccount = row.kind==="ticket" && !!row.parent_id &&
+    await isPublicMaintenanceRequest(db,{id:row.parent_id,kind:"request"});
+  const inheritedCustomer = inheritsRequestAccount && await maintenanceAccountAllowed(db,row) ? row.customer_id : null;
+  return {files,events,feedback,requestTenants,inheritsRequestAccount,inheritedCustomer,messages:must(messageResult) as MessageRow[],
     payments:must(paymentResult) as Charge[],creditsUsed:(must(creditResult) as unknown[]).length};
 }
 
@@ -230,7 +237,7 @@ export async function processScheduledRecords() {
 
 export async function publishUpdates(row:AppRecord,previous:AppRecord|undefined) {
   const eventKinds = definition.slug === "tenant-maintenance" ? ["request","ticket"] : ["event","job","reservation","enrollment"];
-  if (previous?.status !== row.status && row.customer_id && eventKinds.includes(row.kind)) {
+  if (previous?.status !== row.status && eventKinds.includes(row.kind)) {
     try { await queueUpdate(row,"status"); }
     catch (error) {
       console.warn("Could not queue status notification", {name:error instanceof Error ? error.name : "unknown"});

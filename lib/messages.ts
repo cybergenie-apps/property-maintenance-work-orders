@@ -1,11 +1,17 @@
 import { verifyMaintenanceReminder } from "./maintenance-notices";
-import { admin, appOrigin, integrationsMode, must } from "./database";
+import { admin, appOrigin, integrationsMode, must, type AdminClient } from "./database";
 import { newToken, tokenHash } from "./intake";
 import type { AppRecord, MessageRow, Profile } from "./model";
 import { labelFor, stringValue, valueArray } from "./model";
-import { assertOperator, assertReader, definition, recordById } from "./records";
+import { accountScopedKinds, assertOperator, assertReader, definition, maintenanceAccountAllowed, recordById } from "./records";
 import { isTwilioMessageSid, prepareTwilioSms, readTwilioWebhook, smsBodyLimit, submitTwilioSms, twilioInboundMessageTime, twilioXml, unconfirmedSmsNote } from "./twilio";
 import { AppError, e164, parse, uuid } from "./validation";
+
+async function messageContact(db:AdminClient,row:AppRecord) {
+  if (row.customer_id && await maintenanceAccountAllowed(db,row)) return (await recordById(db,row.customer_id)).data;
+  if (row.kind !== "request" || !row.data.requester_email) return null;
+  return {email:row.data.requester_email,phone:row.data.requester_phone,sms_consent:row.data.requester_sms_consent};
+}
 
 export async function queueMessage(
   row: AppRecord,
@@ -17,14 +23,14 @@ export async function queueMessage(
     assertReader(profile,row);
   }
   const db = admin();
-  if (!row.customer_id) throw new AppError("Add a customer to send a message.");
-  const contact = await recordById(db,row.customer_id);
-  const email = stringValue(contact.data.email);
-  const phone = e164(stringValue(contact.data.phone));
+  const contact = await messageContact(db,row);
+  if (!contact) throw new AppError("Add or confirm the customer before sending a message.");
+  const email = stringValue(contact.email);
+  const phone = e164(stringValue(contact.phone));
   const recipient = input.channel === "email" ? email : phone;
   if (!recipient) throw new AppError("This contact has no " + (input.channel === "email" ? "email." : "mobile number."));
   if (input.channel === "sms") {
-    if (contact.data.sms_consent !== true) throw new AppError("Record the customer’s SMS opt-in first.",409,"CONSENT");
+    if (contact.sms_consent !== true) throw new AppError("Record the customer’s SMS opt-in first.",409,"CONSENT");
     const blocked = must(await db.from("app_sms_opt_out").select("phone").eq("phone",phone).eq("active",true).maybeSingle());
     if (blocked) throw new AppError("This number opted out of SMS.",409,"CONSENT");
   }
@@ -52,10 +58,8 @@ export async function queueMessage(
 }
 
 export async function queueUpdate(row:AppRecord,reason:string) {
-  if (!row.customer_id) return;
-  const db = admin();
-  const contact = await recordById(db,row.customer_id);
-  if (!contact.data.email) return;
+  const contact = await messageContact(admin(),row);
+  if (!contact?.email) return;
   await queueMessage(row,{
     channel:"email",subject:definition.title + " update",
     body:row.title + " is now " + labelFor(row.status).toLowerCase() + ".",link:true,
@@ -63,23 +67,35 @@ export async function queueUpdate(row:AppRecord,reason:string) {
   });
 }
 
+export async function queueIntakeReceipt(row:AppRecord,portalPath:string) {
+  if (row.kind !== "request") return queueUpdate(row,"public-intake");
+  const recipient = stringValue(row.data.requester_email);
+  if (!recipient) return;
+  must(await admin().from("app_messages").upsert({
+    record_id:row.id,channel:"email",recipient,subject:"Maintenance request received",
+    body:"We received your maintenance request. Follow its progress at " + appOrigin() + portalPath,
+    dedup_key:"intake-receipt:"+row.id,
+  },{onConflict:"dedup_key",ignoreDuplicates:true}));
+}
+
 export async function queueMaintenanceAlert(row:AppRecord) {
-  if (row.kind !== "request" || !row.location_id || !["Emergency","Urgent"].includes(stringValue(row.data.priority))) return;
+  const priority = stringValue(row.data.request_priority_at_intake);
+  if (row.kind !== "request" || !row.location_id || !["Emergency","Urgent"].includes(priority)) return;
   const db = admin();
   const site = await recordById(db,row.location_id);
-  const timezone = stringValue(site.data.timezone) || "America/Los_Angeles";
+  const timezone = stringValue(site.data.timezone || row.data.timezone) || "America/Los_Angeles";
   const now = new Date();
   const weekday = new Intl.DateTimeFormat("en-US",{timeZone:timezone,weekday:"short"}).format(now);
   const hour = Number(new Intl.DateTimeFormat("en-US",{timeZone:timezone,hour:"numeric",hourCycle:"h23"}).format(now));
   const outsideHours = ["Sat","Sun"].includes(weekday) || hour < 8 || hour >= 18;
-  const recipient = stringValue((outsideHours || row.data.priority === "Emergency")
+  const recipient = stringValue((outsideHours || priority === "Emergency")
     ? site.data.after_hours_email || site.data.email : site.data.email);
   if (!recipient) return;
   must(await db.from("app_messages").upsert({
-    record_id:row.id,channel:"email",recipient,subject:row.data.priority + " maintenance request",
+    record_id:row.id,channel:"email",recipient,subject:priority + " maintenance request",
     body:row.title + " at " + site.title + ". Open the maintenance workspace to review it: " +
       appOrigin() + "/workspace?record=" + row.id,
-    dedup_key:"alert:"+row.id+":"+row.data.priority,
+    dedup_key:"alert:"+row.id,
   },{onConflict:"dedup_key",ignoreDuplicates:true}));
 }
 
@@ -104,8 +120,16 @@ async function deliver(job: MessageRow): Promise<Delivery | null> {
   if (job.channel === "sms") {
     const blocked = must(await db.from("app_sms_opt_out").select("phone").eq("phone",job.recipient).eq("active",true).maybeSingle());
     const record = await recordById(db,job.record_id);
-    const contact = record.customer_id && await recordById(db,record.customer_id);
-    if (blocked || !contact || contact.data.sms_consent !== true || e164(stringValue(contact.data.phone)) !== job.recipient) {
+    const contact = await messageContact(db,record);
+    if (blocked || contact?.sms_consent !== true || e164(stringValue(contact.phone)) !== job.recipient) {
+      return {status:"suppressed",id:null};
+    }
+  }
+  // Ordinary maintenance email uses the current authorized contact, even if a
+  // different address was queued before an operator corrected the tenant link.
+  if (job.channel==="email" && (!job.dedup_key || job.dedup_key.startsWith("status:"))) {
+    const record = await recordById(db,job.record_id);
+    if (accountScopedKinds.has(record.kind) && (await messageContact(db,record))?.email!==job.recipient) {
       return {status:"suppressed",id:null};
     }
   }
