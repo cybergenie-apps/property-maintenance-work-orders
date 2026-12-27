@@ -3,25 +3,41 @@ create index app_intake_record on public.app_intake(record_id);
 -- An active lease takes precedence. A recorded lease supersedes a stale suite assignment.
 create function public.app_request_tenants(p_unit uuid,p_property uuid,p_timezone text,p_staff_property uuid default null)
 returns table(id uuid,title text) language sql stable set search_path = '' as $$
-  select distinct tenant.id,tenant.title
-  from public.app_records selected
-  join public.app_records property on property.id=selected.location_id and property.kind='location'
-  join public.app_records suite on suite.kind='unit' and suite.status='active' and suite.location_id=property.id
-    and (suite.id=selected.id or selected.data->>'unit_type'='Shared area')
+  with selected_area as (
+    select selected.id,property.id as property_id,
+      selected.data->>'unit_type'='Shared area' as shared,
+      coalesce(nullif(property.data->>'timezone',''),nullif(p_timezone,''),'America/Los_Angeles') as timezone
+    from public.app_records selected
+    join public.app_records property on property.id=selected.location_id and property.kind='location'
+    where selected.id=p_unit and selected.kind='unit' and selected.status='active' and property.id=p_property
+  )
+  select tenant.id,tenant.title
+  from selected_area area
+  join public.app_records suite on suite.kind='unit' and suite.status='active' and suite.location_id=area.property_id
+    and (suite.id=area.id or area.shared)
     and suite.data->>'unit_type' is distinct from 'Shared area'
   left join public.app_records occupancy on occupancy.kind='occupancy' and occupancy.status='active'
-    and occupancy.parent_id=suite.id and occupancy.location_id=property.id
-    and (now() at time zone coalesce(nullif(property.data->>'timezone',''),nullif(p_timezone,''),'America/Los_Angeles'))::date
+    and occupancy.parent_id=suite.id and occupancy.location_id=area.property_id
+    and (now() at time zone area.timezone)::date
       <@ daterange((occupancy.data->>'move_in')::date,(occupancy.data->>'move_out')::date,'[)')
   join public.app_records tenant on tenant.kind='customer' and tenant.status='active'
     and (tenant.id=occupancy.customer_id or (occupancy.id is null and tenant.id=suite.customer_id and not exists (
       select 1 from public.app_records lease
       where lease.kind='occupancy' and lease.parent_id=suite.id
-        and lease.location_id=property.id and lease.customer_id=tenant.id
+        and lease.location_id=area.property_id and lease.customer_id=tenant.id
     )))
-  where selected.id=p_unit and selected.kind='unit' and selected.status='active' and property.id=p_property
-    and (p_staff_property is null or tenant.location_id is null or tenant.location_id=p_staff_property)
-  order by tenant.title,tenant.id;
+  where p_staff_property is null or tenant.location_id is null or tenant.location_id=p_staff_property
+  union
+  -- Use a direct property assignment only when occupancy history does not define the relationship.
+  select tenant.id,tenant.title
+  from selected_area area
+  join public.app_records tenant on tenant.kind='customer' and tenant.status='active' and tenant.location_id=area.property_id
+  where area.shared and (p_staff_property is null or tenant.location_id=p_staff_property)
+    and not exists (
+      select 1 from public.app_records lease where lease.kind='occupancy'
+        and lease.location_id=area.property_id and lease.customer_id=tenant.id
+    )
+  order by title,id;
 $$;
 
 revoke all on function public.app_request_tenants(uuid,uuid,text,uuid) from public,anon,authenticated;
@@ -200,6 +216,10 @@ create function public.app_maintenance_account_allowed(p_record uuid,p_customer 
 returns boolean language sql stable set search_path = '' as $$
   select coalesce((
     select item.customer_id is not null and case
+      when item.kind='work_cost' and parent.kind='ticket'
+        and exists (select 1 from public.app_intake where record_id=parent.parent_id)
+        then item.location_id is not distinct from parent.location_id
+          and public.app_maintenance_account_allowed(parent.id,p_customer)
       when item.kind='request' and exists (select 1 from public.app_intake where record_id=item.id)
         then item.data->>'request_verified_customer'=item.customer_id::text
       when parent.kind='request' and item.kind='ticket'

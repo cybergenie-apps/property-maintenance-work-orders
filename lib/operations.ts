@@ -5,7 +5,7 @@ import { admin, first, integrationsMode, must } from "./database";
 import type { AppRecord, Charge, EventRow, FileRow, MessageRow, Profile, RecordDraft } from "./model";
 import { canView, isOperator, stringValue } from "./model";
 import { createPortalLink, portalRecord, portalView } from "./intake";
-import { assertAccountReader, assertManager, assertOperator, assertReader, copiedValue, definition, entityFor, isPublicMaintenanceRequest, prepareRecord, recordById, writePrepared } from "./records";
+import { assertAccountReader, assertManager, assertOperator, assertReader, copiedValue, definition, entityFor, isPublicMaintenanceRequest, maintenanceAccountAllowed, prepareRecord, recordById, writePrepared } from "./records";
 import { AppError, draftSchema, fieldToDraft, parse } from "./validation";
 import { csvCell, readCsv } from "./csv";
 import { queueMessage, queueUpdate } from "./messages";
@@ -36,7 +36,10 @@ export async function recordDetails(profile:Profile,id:string) {
     p_unit:row.data.unit ?? null,p_property:row.location_id,p_timezone:row.data.timezone ?? null,
     p_staff_property:profile.role==="staff" ? profile.location_id : null,
   })) as {id:string;title:string}[] : null;
-  return {files,events,feedback,requestTenants,messages:must(messageResult) as MessageRow[],
+  const inheritsRequestAccount = row.kind==="ticket" && !!row.parent_id &&
+    await isPublicMaintenanceRequest(db,{id:row.parent_id,kind:"request"});
+  const inheritedCustomer = inheritsRequestAccount && await maintenanceAccountAllowed(db,row) ? row.customer_id : null;
+  return {files,events,feedback,requestTenants,inheritsRequestAccount,inheritedCustomer,messages:must(messageResult) as MessageRow[],
     payments:must(paymentResult) as Charge[],creditsUsed:(must(creditResult) as unknown[]).length};
 }
 

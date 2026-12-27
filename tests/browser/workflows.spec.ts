@@ -199,6 +199,7 @@ testWithGuest("category workflow from public form to a persisted outcome",async 
     await expect(dialog(page).getByText(fixture.guestEmail,{exact:true})).toBeVisible();
     const customer = dialog(page).getByLabel("Customer",{exact:true});
     await expect(customer).toHaveValue("");
+    await expect(customer).toHaveAccessibleDescription("Confirm the tenant before linking their account.");
     await expect(customer.locator("option",{hasText:"Avery Morgan"})).toHaveCount(1);
     await expect(customer.locator("option",{hasText:"Rowan Ellis"})).toHaveCount(0);
     await dialog(page).getByRole("heading",{name:"Submitted contact"}).scrollIntoViewIfNeeded();
@@ -238,9 +239,19 @@ testWithGuest("category workflow from public form to a persisted outcome",async 
     await signIn(page);
     await page.goto("/workspace?record="+intake.id);
     await dialog(page).getByRole("button",{name:"Create linked work order"}).click();
+    const inheritedOnCreate = dialog(page).getByRole("textbox",{name:"Customer",exact:true});
+    await expect(inheritedOnCreate).toHaveValue("Inherited on save");
+    await expect(inheritedOnCreate).toHaveAttribute("readonly","");
     const createdOrder = await save(page,"Create work order");
     expect(createdOrder.customer_id).toBe(fixture.ids.member);
     await page.goto("/workspace?record="+createdOrder.id);
+    const inheritedCustomer = dialog(page).getByRole("textbox",{name:"Customer",exact:true});
+    await expect(inheritedCustomer).toHaveValue("Avery Morgan");
+    await expect(inheritedCustomer).toHaveAttribute("readonly","");
+    await expect(inheritedCustomer).toHaveAccessibleDescription("Change the customer on the originating maintenance request.");
+    const originatingRequest = dialog(page).getByRole("textbox",{name:"Originating maintenance request",exact:true});
+    await expect(originatingRequest).toHaveValue(intake.title);
+    await expect(originatingRequest).toHaveAttribute("readonly","");
     await dialog(page).getByLabel("Status",{exact:true}).selectOption("awaiting_approval");
     await dialog(page).getByLabel("Requested approval amount",{exact:true}).fill("95");
     await save(page,"Save changes");

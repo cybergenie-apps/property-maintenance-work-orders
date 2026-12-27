@@ -3,7 +3,7 @@ import { admin, appOrigin, integrationsMode, must, type AdminClient } from "./da
 import { newToken, tokenHash } from "./intake";
 import type { AppRecord, MessageRow, Profile } from "./model";
 import { labelFor, stringValue, valueArray } from "./model";
-import { assertOperator, assertReader, definition, maintenanceAccountAllowed, recordById } from "./records";
+import { accountScopedKinds, assertOperator, assertReader, definition, maintenanceAccountAllowed, recordById } from "./records";
 import { isTwilioMessageSid, prepareTwilioSms, readTwilioWebhook, smsBodyLimit, submitTwilioSms, twilioInboundMessageTime, twilioXml, unconfirmedSmsNote } from "./twilio";
 import { AppError, e164, parse, uuid } from "./validation";
 
@@ -129,7 +129,7 @@ async function deliver(job: MessageRow): Promise<Delivery | null> {
   // different address was queued before an operator corrected the tenant link.
   if (job.channel==="email" && (!job.dedup_key || job.dedup_key.startsWith("status:"))) {
     const record = await recordById(db,job.record_id);
-    if (["request","ticket"].includes(record.kind) && (await messageContact(db,record))?.email!==job.recipient) {
+    if (accountScopedKinds.has(record.kind) && (await messageContact(db,record))?.email!==job.recipient) {
       return {status:"suppressed",id:null};
     }
   }

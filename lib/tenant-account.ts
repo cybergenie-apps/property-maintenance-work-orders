@@ -35,9 +35,9 @@ export async function tenantAccount(profile:Profile,id:string) {
   const [occupancyResult,workResult]=await Promise.all([occupancyQuery.limit(251),workQuery.limit(251)]);
   const occupancy=(must(occupancyResult) as AppRecord[]).slice(0,250);
   const work=(must(workResult) as AppRecord[]).slice(0,250);
-  const occupants = occupancy.map(row=>row.customer_id);
-  const workContacts = scope ? [] : work.map(row=>row.customer_id);
-  const contacts=byUnit?[...new Set([selected.customer_id,...occupants,...workContacts]
+  const suiteContacts = new Set([selected.customer_id,...occupancy.map(row=>row.customer_id)]);
+  const workContacts = work.map(row=>row.customer_id);
+  const contacts=byUnit?[...new Set([...suiteContacts,...workContacts]
     .filter((value):value is string=>!!value))]:[selected.id];
   const units=[...new Set(occupancy.map(row=>row.parent_id).filter((value):value is string=>!!value))];
   const properties=[...new Set([...occupancy,...work].map(row=>row.location_id).filter((value):value is string=>!!value))];
@@ -46,6 +46,11 @@ export async function tenantAccount(profile:Profile,id:string) {
   for(let offset=0;offset<ids.length;offset+=100) {
     const batch=must(await db.from("app_records").select("*").in("id",ids.slice(offset,offset+100))) as AppRecord[];
     for(const item of batch)linked.set(item.id,item);
+  }
+  if (byUnit && scope) {
+    for (const contact of contacts) {
+      if (!suiteContacts.has(contact) && linked.get(contact)?.location_id!==scope) linked.delete(contact);
+    }
   }
   const billable=work.filter(row=>row.kind==="ticket"&&row.data.billable===true).map(row=>row.id);
   const posted=new Map<string,number>();
