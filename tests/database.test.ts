@@ -73,8 +73,16 @@ if (definition.slug === "tenant-maintenance") {
     assert.equal(await workTenant(remoteTicket.id),null,"Account confirmation does not transfer work from another property.");
     must(await db.from("app_records").update({status:"accepted"}).eq("id",unverified.id));
     must(await db.from("app_records").update({status:"completed"}).eq("id",ticket.id));
-    const progress = must(await db.from("app_records").select("status").eq("id",unverified.id).single());
-    assert.equal(progress?.status,"resolved","Work outside the request scope does not hold its progress open.");
+    const readProgress = async () => must(await db.from("app_records").select("status,data").eq("id",unverified.id).single());
+    assert.equal((await readProgress())?.status,"resolved","Work outside the request scope does not hold its progress open.");
+    must(await db.from("app_records").update({location_id:null,customer_id:null,data:{}}).eq("id",unverified.id));
+    const reopened = await readProgress();
+    assert.equal(reopened?.status,"accepted");
+    assert.equal(reopened?.data.completed_at,undefined);
+    must(await db.from("app_records").update({location_id:fixture.ids.site,data:{unit:fixture.ids.offer}}).eq("id",unverified.id));
+    const resolved = await readProgress();
+    assert.equal(resolved?.status,"resolved");
+    assert.equal(typeof resolved?.data.completed_at,"string");
 
     const unit = first(must(await db.from("app_records").insert({
       kind:"unit",title:"Synthetic vacated suite",status:"active",location_id:fixture.ids.site,
@@ -103,7 +111,9 @@ if (definition.slug === "tenant-maintenance") {
     }).select("id").single()));
     created.add(existingLegacyWork.id);
     must(await db.from("app_intake").insert({id:randomUUID(),bucket:requestKey,record_id:legacy.id}));
-    const accountAllowed = async (id:string) => must(await db.rpc("app_maintenance_account_allowed",{p_record:id}));
+    const accountAllowed = async (id:string,tenant=fixture.ids.member) => must(await db.rpc("app_maintenance_account_allowed",{
+      p_record:id,p_customer:tenant,
+    }));
     const workspace = async () => (must(await db.rpc("app_customer_workspace",{p_actor:fixture.memberUser})) as AppRecord[])
       .map(row=>row.id);
     assert.equal(await accountAllowed(legacy.id),false);
@@ -120,6 +130,8 @@ if (definition.slug === "tenant-maintenance") {
     must(await db.from("app_records").update({customer_id:fixture.ids.member}).eq("id",legacy.id));
     assert.equal(await workTenant(legacyTicket.id),fixture.ids.member);
     assert.equal(await accountAllowed(existingLegacyWork.id),true);
+    assert.equal(await accountAllowed(existingLegacyWork.id,fixture.ids.other),false,
+      "Another account cannot use the current tenant's verification.");
     assert.ok((await workspace()).includes(legacy.id) && (await workspace()).includes(existingLegacyWork.id));
     assert.ok((await guest.rpc("app_customer_workspace",{p_actor:fixture.memberUser})).error);
     assert.ok((await guest.rpc("app_request_tenants",{

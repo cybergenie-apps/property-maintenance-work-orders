@@ -110,6 +110,10 @@ begin
       (new.location_id,new.data->>'unit') is distinct from (old.location_id,old.data->>'unit')
       and exists (select 1 from public.app_records where kind='ticket' and parent_id=new.id) then
       new.status := public.app_request_progress_status(new,true);
+      if new.status is distinct from old.status then
+        new.data := case when new.status='resolved' then new.data||jsonb_build_object('completed_at',now())
+          else new.data-'completed_at' end;
+      end if;
     end if;
   end if;
   return new;
@@ -192,7 +196,7 @@ execute function public.app_sync_request_work_tenants();
 
 
 -- Use the same scope for account reads, queued contact messages and request progress.
-create function public.app_maintenance_account_allowed(p_record uuid)
+create function public.app_maintenance_account_allowed(p_record uuid,p_customer uuid)
 returns boolean language sql stable set search_path = '' as $$
   select coalesce((
     select item.customer_id is not null and case
@@ -203,7 +207,7 @@ returns boolean language sql stable set search_path = '' as $$
         then public.app_verified_work_tenant(parent,item)=item.customer_id
       else true end
     from public.app_records item left join public.app_records parent on parent.id=item.parent_id
-    where item.id=p_record
+    where item.id=p_record and item.customer_id=p_customer
   ),false);
 $$;
 
@@ -212,13 +216,13 @@ returns setof public.app_records language sql stable set search_path = '' as $$
   select item.* from public.app_profiles profile
   join public.app_records item on item.id=profile.customer_id or item.customer_id=profile.customer_id
   where profile.id=p_actor and profile.role='customer' and profile.active
-    and (item.id=profile.customer_id or public.app_maintenance_account_allowed(item.id))
+    and (item.id=profile.customer_id or public.app_maintenance_account_allowed(item.id,item.customer_id))
   order by item.created_at desc limit 1000;
 $$;
 
-revoke all on function public.app_maintenance_account_allowed(uuid), public.app_customer_workspace(uuid)
+revoke all on function public.app_maintenance_account_allowed(uuid,uuid), public.app_customer_workspace(uuid)
   from public,anon,authenticated;
-grant execute on function public.app_maintenance_account_allowed(uuid), public.app_customer_workspace(uuid) to service_role;
+grant execute on function public.app_maintenance_account_allowed(uuid,uuid), public.app_customer_workspace(uuid) to service_role;
 
 create or replace function public.app_sync_maintenance_request()
 returns trigger language plpgsql set search_path = '' as $$

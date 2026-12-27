@@ -30,7 +30,7 @@ export async function isPublicMaintenanceRequest(db:AdminClient,row:AppRecord) {
 export async function maintenanceAccountAllowed(db:AdminClient,row:AppRecord) {
   if (!row.customer_id) return false;
   return row.kind==="request" || row.kind==="ticket" && row.parent_id
-    ? !!must(await db.rpc("app_maintenance_account_allowed",{p_record:row.id})) : true;
+    ? !!must(await db.rpc("app_maintenance_account_allowed",{p_record:row.id,p_customer:row.customer_id})) : true;
 }
 
 export function assertReader(profile: Profile, record: AppRecord) {
