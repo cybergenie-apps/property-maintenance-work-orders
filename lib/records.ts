@@ -23,6 +23,15 @@ export async function recordById(db: AdminClient, id: string) {
   return first(must(await db.from("app_records").select("*").eq("id",id).maybeSingle()) as AppRecord | null);
 }
 
+export async function isPublicMaintenanceRequest(db:AdminClient,row:AppRecord) {
+  return row.kind === "request" && !!must(await db.from("app_intake").select("id").eq("record_id",row.id).limit(1).maybeSingle());
+}
+
+export async function requestAccountAllowed(db:AdminClient,row:AppRecord) {
+  return !!row.customer_id &&
+    (row.data.request_verified_customer === row.customer_id || !await isPublicMaintenanceRequest(db,row));
+}
+
 export function assertReader(profile: Profile, record: AppRecord) {
   if (!canView(profile,record) && !(profile.role === "staff" && profile.location_id === record.id && record.kind === "location")) {
     throw new AppError("This record could not be found.",404,"NOT_FOUND");

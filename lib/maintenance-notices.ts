@@ -3,7 +3,7 @@ import { admin,must,type AdminClient } from "./database";
 import { portalRecord } from "./intake";
 import { queueMessage } from "./messages";
 import { numberValue,stringValue,type AppRecord,type MessageRow } from "./model";
-import { defaultZone,recordById } from "./records";
+import { defaultZone,recordById,requestAccountAllowed } from "./records";
 import { AppError,parse } from "./validation";
 
 export async function contactPreference(db:AdminClient,id:string) {
@@ -25,9 +25,11 @@ export async function tenantPreferences(input:unknown) {
 export async function verifyMaintenanceReminder(db:AdminClient,job:MessageRow) {
   if(!job.expected_visit || !job.expected_visit_at)return true;
   const [order,recipient]=await Promise.all([recordById(db,job.expected_visit),recordById(db,job.record_id)]);
-  if(!order.location_id || !recipient.customer_id || !order.starts_at || order.status!=="scheduled" ||
+  if(!order.location_id || !recipient.customer_id || order.customer_id!==recipient.customer_id ||
+    order.location_id!==recipient.location_id || !order.starts_at || order.status!=="scheduled" ||
     Date.parse(order.starts_at)!==Date.parse(job.expected_visit_at) || Date.parse(order.starts_at)<=Date.now() ||
-    !order.data.preventive || !(order.id===recipient.id || order.parent_id===recipient.id))return false;
+    !order.data.preventive || !(order.id===recipient.id || order.parent_id===recipient.id) ||
+    !await requestAccountAllowed(db,recipient))return false;
   const [property,contact,preferences]=await Promise.all([
     recordById(db,order.location_id),recordById(db,recipient.customer_id),contactPreference(db,recipient.id),
   ]);
@@ -47,7 +49,8 @@ export async function scheduleMaintenanceReminders() {
     if(!hours||Date.parse(order.starts_at)-clock>hours*3600000)continue;
     const parent=order.parent_id?await recordById(db,order.parent_id):order;
     const preferences=await contactPreference(db,parent.id);
-    if(preferences?.reminders!==true||!parent.customer_id)continue;
+    if(preferences?.reminders!==true || !parent.customer_id || order.customer_id!==parent.customer_id ||
+      order.location_id!==parent.location_id || !await requestAccountAllowed(db,parent))continue;
     const contact=await recordById(db,parent.customer_id);
     if(!contact.data.email)continue;
     const key="preventive:"+order.id+":"+order.starts_at;

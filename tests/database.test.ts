@@ -59,10 +59,18 @@ if (definition.slug === "tenant-maintenance") {
     created.add(ticket.id);
     assert.equal(ticket.customer_id,null,"Work stays unlinked until the request has a verified tenant.");
     must(await db.from("app_records").update({customer_id:fixture.ids.member}).eq("id",unverified.id));
-    const workTenant = async () => must(await db.from("app_records").select("customer_id").eq("id",ticket.id).single())?.customer_id;
-    assert.equal(await workTenant(),fixture.ids.member);
+    const workTenant = async (id:string) => must(await db.from("app_records").select("customer_id").eq("id",id).single())?.customer_id;
+    assert.equal(await workTenant(ticket.id),fixture.ids.member);
+    const remoteTicket = first(must(await db.from("app_records").insert({
+      kind:"ticket",title:"Synthetic work at the other property",status:"new",location_id:fixture.ids.remote,parent_id:unverified.id,
+    }).select("id").single()));
+    created.add(remoteTicket.id);
+    assert.equal(await workTenant(remoteTicket.id),null);
     must(await db.from("app_records").update({customer_id:null}).eq("id",unverified.id));
-    assert.equal(await workTenant(),null);
+    assert.equal(await workTenant(ticket.id),null);
+    must(await db.from("app_records").update({customer_id:fixture.ids.member}).eq("id",unverified.id));
+    assert.equal(await workTenant(ticket.id),fixture.ids.member);
+    assert.equal(await workTenant(remoteTicket.id),null,"Account confirmation does not transfer work from another property.");
 
     const unit = first(must(await db.from("app_records").insert({
       kind:"unit",title:"Synthetic vacated suite",status:"active",location_id:fixture.ids.site,
@@ -83,8 +91,16 @@ if (definition.slug === "tenant-maintenance") {
     }).select("id").single()));
     created.add(legacy.id);
     must(await db.from("app_intake").insert({id:randomUUID(),bucket:requestKey,record_id:legacy.id}));
+    const legacyTicket = first(must(await db.from("app_records").insert({
+      kind:"ticket",title:"Synthetic work from legacy intake",status:"new",location_id:fixture.ids.site,parent_id:legacy.id,
+    }).select("id").single()));
+    created.add(legacyTicket.id);
+    assert.equal(await workTenant(legacyTicket.id),null,"An unverified legacy link is not carried to new work.");
     const legacyChange = await db.from("app_records").update({customer_id:fixture.ids.other}).eq("id",legacy.id);
     assert.match(legacyChange.error?.message ?? "",/^TENANT_LINK:/);
+    must(await db.from("app_records").update({customer_id:null}).eq("id",legacy.id));
+    must(await db.from("app_records").update({customer_id:fixture.ids.member}).eq("id",legacy.id));
+    assert.equal(await workTenant(legacyTicket.id),fixture.ids.member);
     assert.ok((await guest.rpc("app_request_tenants",{
       p_unit:fixture.ids.offer,p_property:fixture.ids.site,p_timezone:"America/Los_Angeles",
     })).error,"Tenant choice data stays behind the workspace API.");

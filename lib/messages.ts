@@ -3,12 +3,12 @@ import { admin, appOrigin, integrationsMode, must, type AdminClient } from "./da
 import { newToken, tokenHash } from "./intake";
 import type { AppRecord, MessageRow, Profile } from "./model";
 import { labelFor, stringValue, valueArray } from "./model";
-import { assertOperator, assertReader, definition, recordById } from "./records";
+import { assertOperator, assertReader, definition, recordById, requestAccountAllowed } from "./records";
 import { isTwilioMessageSid, prepareTwilioSms, readTwilioWebhook, smsBodyLimit, submitTwilioSms, twilioInboundMessageTime, twilioXml, unconfirmedSmsNote } from "./twilio";
 import { AppError, e164, parse, uuid } from "./validation";
 
 async function messageContact(db:AdminClient,row:AppRecord) {
-  if (row.customer_id) return (await recordById(db,row.customer_id)).data;
+  if (row.customer_id && await requestAccountAllowed(db,row)) return (await recordById(db,row.customer_id)).data;
   if (row.kind !== "request" || !row.data.requester_email) return null;
   return {email:row.data.requester_email,phone:row.data.requester_phone,sms_consent:row.data.requester_sms_consent};
 }

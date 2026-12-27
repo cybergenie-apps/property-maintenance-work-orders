@@ -66,6 +66,14 @@ export function RecordEditor({entity,record,initial,records,people,profile,zone,
     stringValue(data.location)!==stringValue(record?.location_id);
   const requestTenants = detail?.requestTenants ?? (record?.kind==="request" && !detail ? [] : undefined);
   const tenantChoices = requestTenants && (requestScopeChanged ? [] : requestTenants);
+  const legacyRequestLink = !!detail?.requestTenants && !!record?.customer_id &&
+    record.data.request_verified_customer!==record.customer_id;
+  const hasRequesterEmail = record?.kind==="request" && !!record.data.requester_email;
+  let tenantHint = "Confirm the tenant before linking their account.";
+  if (requestScopeChanged) tenantHint = "Save the location and suite before selecting a tenant.";
+  else if (legacyRequestLink) {
+    tenantHint = "To verify the existing link, clear the customer and save. Then select the confirmed tenant.";
+  }
 
   useEffect(() => {
     const el = dialog.current;
@@ -197,8 +205,7 @@ export function RecordEditor({entity,record,initial,records,people,profile,zone,
               (!["require_closeout_signoff","work_types"].includes(field.key)||managesPolicy) &&
               (field.key!=="work_type"||workTypes.length>0) && (operator || ["starts_at","ends_at","resolution"].includes(field.key))).map((field)=><FieldInput key={field.key}
               field={field.key==="work_type"?{...field,type:"select",choices:workTypes}:
-                field.key==="customer" && detail?.requestTenants ? {...field,hint:requestScopeChanged
-                  ? "Save the location and suite before selecting a tenant." : "Confirm the tenant before linking their account."} : field}
+                field.key==="customer" && detail?.requestTenants ? {...field,hint:tenantHint} : field}
               timezone={timeZone} value={data[field.key]} records={records} people={people}
               choices={field.key==="customer" ? tenantChoices : undefined}
               change={(value)=>setData((before)=>({...before,[field.key]:value,
@@ -340,14 +347,20 @@ export function RecordEditor({entity,record,initial,records,people,profile,zone,
           <h3>Send a reminder or update</h3>
           <form onSubmit={send}>
             <div className="form-grid">
-              <label className="field"><span>Channel</span><select name="channel"><option value="email">Email</option><option value="sms">SMS</option></select></label>
+              <div className="field">
+                <label className="field-label" htmlFor="record-message-channel">Channel</label>
+                <select id="record-message-channel" name="channel"><option value="email">Email</option><option value="sms">SMS</option></select>
+              </div>
               <label className="field"><span>Send at (optional)</span><input type="datetime-local" name="due"/></label>
               <label className="field wide"><span>Subject</span><input name="subject" defaultValue={"Update on "+record.title} required maxLength={150}/></label>
-              <label className="field wide"><span>Message</span><textarea name="body" required rows={3} maxLength={3200}/>
-                <small>SMS is limited to 1,600 characters including the customer link and opt-out text.</small></label>
+              <div className="field wide">
+                <label className="field-label" htmlFor="record-message-body">Message</label>
+                <textarea id="record-message-body" name="body" required rows={3} maxLength={3200} aria-describedby="record-message-length"/>
+                <small id="record-message-length">SMS is limited to 1,600 characters including the customer link and opt-out text.</small>
+              </div>
               <label className="toggle-line wide"><input name="link" type="checkbox" defaultChecked/><span>Include customer link</span></label>
             </div>
-            <div className="actions"><button className="button primary" disabled={busy||(!record.customer_id && !(record.kind==="request" && record.data.requester_email))} type="submit">Queue message</button>
+            <div className="actions"><button className="button primary" disabled={busy||((!record.customer_id || legacyRequestLink) && !hasRequesterEmail)} type="submit">Queue message</button>
               {mode==="demo"?<button type="button" className="button subtle" disabled={busy} onClick={()=>{
                 void run(async()=>{setLoading(true);try{await requestJson("outbox/run",{});await updateDetails();setNotice("Local queue processed.");}
                 finally{setLoading(false);}});

@@ -5,7 +5,7 @@ import { admin, first, integrationsMode, must } from "./database";
 import type { AppRecord, Charge, EventRow, FileRow, MessageRow, Profile, RecordDraft } from "./model";
 import { canView, isOperator, stringValue } from "./model";
 import { createPortalLink, portalRecord, portalView } from "./intake";
-import { assertManager, assertOperator, assertReader, copiedValue, definition, entityFor, prepareRecord, recordById, writePrepared } from "./records";
+import { assertManager, assertOperator, assertReader, copiedValue, definition, entityFor, isPublicMaintenanceRequest, prepareRecord, recordById, writePrepared } from "./records";
 import { AppError, draftSchema, fieldToDraft, parse } from "./validation";
 import { csvCell, readCsv } from "./csv";
 import { queueMessage, queueUpdate } from "./messages";
@@ -32,10 +32,9 @@ export async function recordDetails(profile:Profile,id:string) {
     db.from("app_credit_uses").select("pass_id").eq("pass_id",id).eq("cycle",row.data.credit_cycle ?? 0),
   ]);
   const feedback=["request","ticket"].includes(row.kind)?await contactPreference(db,row.id):null;
-  const publicIntake = row.kind === "request" && must(await db.from("app_intake").select("id")
-    .eq("record_id",id).limit(1).maybeSingle());
-  const requestTenants = publicIntake ? must(await db.rpc("app_request_tenants",{
+  const requestTenants = await isPublicMaintenanceRequest(db,row) ? must(await db.rpc("app_request_tenants",{
     p_unit:row.data.unit ?? null,p_property:row.location_id,p_timezone:row.data.timezone ?? null,
+    p_staff_property:profile.role==="staff" ? profile.location_id : null,
   })) as {id:string;title:string}[] : null;
   return {files,events,feedback,requestTenants,messages:must(messageResult) as MessageRow[],
     payments:must(paymentResult) as Charge[],creditsUsed:(must(creditResult) as unknown[]).length};

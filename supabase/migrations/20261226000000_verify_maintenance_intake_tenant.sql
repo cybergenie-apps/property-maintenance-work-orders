@@ -1,7 +1,7 @@
 create index app_intake_record on public.app_intake(record_id);
 
 -- An active lease takes precedence. A recorded lease supersedes a stale suite assignment.
-create function public.app_request_tenants(p_unit uuid,p_property uuid,p_timezone text)
+create function public.app_request_tenants(p_unit uuid,p_property uuid,p_timezone text,p_staff_property uuid default null)
 returns table(id uuid,title text) language sql stable set search_path = '' as $$
   select distinct tenant.id,tenant.title
   from public.app_records selected
@@ -20,11 +20,12 @@ returns table(id uuid,title text) language sql stable set search_path = '' as $$
         and lease.location_id=property.id and lease.customer_id=tenant.id
     )))
   where selected.id=p_unit and selected.kind='unit' and selected.status='active' and property.id=p_property
+    and (p_staff_property is null or tenant.location_id is null or tenant.location_id=p_staff_property)
   order by tenant.title,tenant.id;
 $$;
 
-revoke all on function public.app_request_tenants(uuid,uuid,text) from public,anon,authenticated;
-grant execute on function public.app_request_tenants(uuid,uuid,text) to service_role;
+revoke all on function public.app_request_tenants(uuid,uuid,text,uuid) from public,anon,authenticated;
+grant execute on function public.app_request_tenants(uuid,uuid,text,uuid) to service_role;
 
 create or replace function public.app_create_intake(p_key uuid,p_bucket text,p_contact jsonb,p_row jsonb,
   p_resources uuid[],p_quantity integer,p_credit uuid,p_token_hash text,p_token_expires timestamptz)
@@ -51,7 +52,8 @@ begin
       (coalesce(p_row->'data','{}') - 'customer') || jsonb_build_object(
         'requester_name',p_contact->'name','requester_email',p_contact->'email',
         'requester_phone',p_contact->'phone','requester_sms_consent',p_contact->'sms_consent',
-        'request_priority_at_intake',p_row->'data'->'priority'));
+        'request_priority_at_intake',p_row->'data'->'priority',
+        'request_verified_customer',contact_id));
   else
     if p_contact->>'email' is not null then
       select id into contact_id from public.app_records where kind = 'customer'
@@ -78,10 +80,12 @@ $$;
 create function public.app_check_request_tenant()
 returns trigger language plpgsql set search_path = '' as $$
 begin
-  if exists (select 1 from public.app_intake where record_id=new.id)
-    and not exists (select 1 from public.app_request_tenants(
+  if exists (select 1 from public.app_intake where record_id=new.id) then
+    if new.customer_id is not null and not exists (select 1 from public.app_request_tenants(
       (new.data->>'unit')::uuid,new.location_id,new.data->>'timezone') where id=new.customer_id) then
-    raise exception 'TENANT_LINK: Choose a current tenant for this suite or shared area.';
+      raise exception 'TENANT_LINK: Choose a current tenant for this suite or shared area.';
+    end if;
+    new.data := new.data || jsonb_build_object('request_verified_customer',new.customer_id);
   end if;
   return new;
 end
@@ -89,34 +93,53 @@ $$;
 
 revoke all on function public.app_check_request_tenant() from public,anon,authenticated;
 create trigger app_verify_request_tenant before update of customer_id,location_id,data on public.app_records
-for each row when (new.kind='request' and new.customer_id is not null and
+for each row when (new.kind='request' and
   (new.customer_id,new.location_id,new.data->>'unit') is distinct from
     (old.customer_id,old.location_id,old.data->>'unit')) execute function public.app_check_request_tenant();
+
+-- A legacy intake may have an account assigned from a typed email. Only a verified
+-- tenant can be copied onto new or updated work within the same request scope.
+create function public.app_verified_work_tenant(p_request public.app_records,p_work public.app_records)
+returns uuid language sql immutable set search_path = '' as $$
+  select case when p_request.location_id=p_work.location_id
+    and coalesce(nullif(p_work.data->>'unit',''),p_request.data->>'unit')=p_request.data->>'unit'
+    and p_request.data->>'request_verified_customer'=p_request.customer_id::text
+    then p_request.customer_id end;
+$$;
+
+revoke all on function public.app_verified_work_tenant(public.app_records,public.app_records)
+  from public,anon,authenticated;
+grant execute on function public.app_verified_work_tenant(public.app_records,public.app_records) to service_role;
 
 create function public.app_bind_request_work_tenant()
 returns trigger language plpgsql set search_path = '' as $$
 declare
-  tenant_id uuid;
+  request_row public.app_records;
 begin
   if tg_op='UPDATE' and old.parent_id is distinct from new.parent_id
     and exists (select 1 from public.app_intake where record_id=old.parent_id) then
     raise exception 'TENANT_LINK: Keep the original request on this linked work order.';
   end if;
-  select request.customer_id into tenant_id from public.app_records request
+  select request.* into request_row from public.app_records request
     where request.id=new.parent_id and request.kind='request'
       and exists (select 1 from public.app_intake where record_id=request.id)
     for no key update;
   if found then
-    new.customer_id := tenant_id;
-    new.data := new.data || jsonb_build_object('customer',tenant_id);
+    new.customer_id := public.app_verified_work_tenant(request_row,new);
+    new.data := new.data || jsonb_build_object('customer',new.customer_id);
   end if;
   return new;
 end
 $$;
 
 revoke all on function public.app_bind_request_work_tenant() from public,anon,authenticated;
-create trigger app_bind_request_work_tenant before insert or update of customer_id,parent_id on public.app_records
-for each row when (new.kind='ticket') execute function public.app_bind_request_work_tenant();
+create trigger app_bind_new_request_work_tenant before insert on public.app_records
+for each row when (new.kind='ticket' and new.parent_id is not null) execute function public.app_bind_request_work_tenant();
+create trigger app_bind_changed_request_work_tenant before update of customer_id,parent_id,location_id,data on public.app_records
+for each row when (new.kind='ticket' and
+  (new.customer_id,new.parent_id,new.location_id,new.data->>'unit',new.data->>'customer') is distinct from
+    (old.customer_id,old.parent_id,old.location_id,old.data->>'unit',old.data->>'customer'))
+execute function public.app_bind_request_work_tenant();
 
 create function public.app_sync_request_work_tenants()
 returns trigger language plpgsql set search_path = '' as $$
@@ -124,10 +147,11 @@ begin
   if exists (select 1 from public.app_intake where record_id=new.id) then
     -- Ticket edits lock the ticket before its parent. Roll back a concurrent link edit
     -- so it can be retried without waiting on the ticket while holding the parent.
-    perform id from public.app_records where kind='ticket' and parent_id=new.id
-      and customer_id is distinct from new.customer_id for update nowait;
-    update public.app_records set customer_id=new.customer_id,version=version+1,updated_at=now()
-      where kind='ticket' and parent_id=new.id and customer_id is distinct from new.customer_id;
+    perform work.id from public.app_records work where work.kind='ticket' and work.parent_id=new.id
+      and work.customer_id is distinct from public.app_verified_work_tenant(new,work) for update nowait;
+    update public.app_records work set customer_id=public.app_verified_work_tenant(new,work),version=work.version+1,updated_at=now()
+      where work.kind='ticket' and work.parent_id=new.id
+        and work.customer_id is distinct from public.app_verified_work_tenant(new,work);
   end if;
   return new;
 exception when lock_not_available then
@@ -136,6 +160,8 @@ end
 $$;
 
 revoke all on function public.app_sync_request_work_tenants() from public,anon,authenticated;
-create trigger app_sync_request_work_tenants after update of customer_id on public.app_records
-for each row when (new.kind='request' and new.customer_id is distinct from old.customer_id)
+create trigger app_sync_request_work_tenants after update of customer_id,location_id,data on public.app_records
+for each row when (new.kind='request' and
+  (new.customer_id,new.location_id,new.data->>'unit') is distinct from
+    (old.customer_id,old.location_id,old.data->>'unit'))
 execute function public.app_sync_request_work_tenants();

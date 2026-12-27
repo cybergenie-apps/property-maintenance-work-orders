@@ -688,11 +688,15 @@ testWithGuest("a valid intake retry keeps its original link and notifications",a
   await put({id:suite.id,kind:"unit",title:suite.title,version:hidden.version,data:{public:true}});
   const signInResponse = await guest.request.post("/api/auth",{data:{command:"password",email:fixture.guestEmail,password:fixture.password}});
   expect(signInResponse.ok()).toBeTruthy();
-  const urgent = {...submission,requestId:randomUUID(),data:{...submission.data,priority:"Urgent"}};
+  const urgent = {...submission,requestId:randomUUID(),email:"verified-receipt@example.test",
+    data:{...submission.data,priority:"Urgent"}};
   const verified = await submit(urgent);
   expect(await submit(urgent)).toEqual(verified);
   const associated = must(await db.from("app_records").select("customer_id").eq("id",verified.id).single());
   expect(associated?.customer_id).toBe(fixture.ids.member);
+  expect((await guest.request.get("/api/record?id="+verified.id)).status()).toBe(200);
+  expect((await guest.request.get("/api/record?id="+saved.id)).status()).toBe(404);
   const notices = await details(verified.id);
   expect(notices.messages.map(item=>item.subject).sort()).toEqual(["Maintenance request received","Urgent maintenance request"]);
+  expect(notices.messages.find(item=>item.subject==="Maintenance request received")?.recipient).toBe(urgent.email);
 });
