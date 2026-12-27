@@ -63,6 +63,7 @@ export type MessageRow = {
   last_error: string | null;
   provider_id: string | null;
   attempts: number;
+  dedup_key: string | null;
   expected_visit?:string|null;
   expected_visit_at?:string|null;
   assignment_version?: number | null;

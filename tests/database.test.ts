@@ -71,6 +71,10 @@ if (definition.slug === "tenant-maintenance") {
     must(await db.from("app_records").update({customer_id:fixture.ids.member}).eq("id",unverified.id));
     assert.equal(await workTenant(ticket.id),fixture.ids.member);
     assert.equal(await workTenant(remoteTicket.id),null,"Account confirmation does not transfer work from another property.");
+    must(await db.from("app_records").update({status:"accepted"}).eq("id",unverified.id));
+    must(await db.from("app_records").update({status:"completed"}).eq("id",ticket.id));
+    const progress = must(await db.from("app_records").select("status").eq("id",unverified.id).single());
+    assert.equal(progress?.status,"resolved","Work outside the request scope does not hold its progress open.");
 
     const unit = first(must(await db.from("app_records").insert({
       kind:"unit",title:"Synthetic vacated suite",status:"active",location_id:fixture.ids.site,
@@ -84,13 +88,27 @@ if (definition.slug === "tenant-maintenance") {
     created.add(occupancy.id);
     assert.equal((await request(fixture.memberUser,randomUUID(),unit.id)).customer_id,null,
       "An ended lease supersedes a stale unit assignment.");
+    must(await db.from("app_records").update({status:"archived"}).eq("id",occupancy.id));
+    assert.equal((await request(fixture.memberUser,randomUUID(),unit.id)).customer_id,null,
+      "An archived lease still records the former tenant's move-out.");
 
     const legacy = first(must(await db.from("app_records").insert({
       kind:"request",title:"Synthetic legacy request",status:"new",location_id:fixture.ids.site,
       customer_id:fixture.ids.member,data:{unit:fixture.ids.offer},
     }).select("id").single()));
     created.add(legacy.id);
+    const existingLegacyWork = first(must(await db.from("app_records").insert({
+      kind:"ticket",title:"Synthetic pre-existing legacy work",status:"new",location_id:fixture.ids.site,
+      customer_id:fixture.ids.member,parent_id:legacy.id,
+    }).select("id").single()));
+    created.add(existingLegacyWork.id);
     must(await db.from("app_intake").insert({id:randomUUID(),bucket:requestKey,record_id:legacy.id}));
+    const accountAllowed = async (id:string) => must(await db.rpc("app_maintenance_account_allowed",{p_record:id}));
+    const workspace = async () => (must(await db.rpc("app_customer_workspace",{p_actor:fixture.memberUser})) as AppRecord[])
+      .map(row=>row.id);
+    assert.equal(await accountAllowed(legacy.id),false);
+    assert.equal(await accountAllowed(existingLegacyWork.id),false);
+    assert.ok(!(await workspace()).includes(legacy.id) && !(await workspace()).includes(existingLegacyWork.id));
     const legacyTicket = first(must(await db.from("app_records").insert({
       kind:"ticket",title:"Synthetic work from legacy intake",status:"new",location_id:fixture.ids.site,parent_id:legacy.id,
     }).select("id").single()));
@@ -101,6 +119,9 @@ if (definition.slug === "tenant-maintenance") {
     must(await db.from("app_records").update({customer_id:null}).eq("id",legacy.id));
     must(await db.from("app_records").update({customer_id:fixture.ids.member}).eq("id",legacy.id));
     assert.equal(await workTenant(legacyTicket.id),fixture.ids.member);
+    assert.equal(await accountAllowed(existingLegacyWork.id),true);
+    assert.ok((await workspace()).includes(legacy.id) && (await workspace()).includes(existingLegacyWork.id));
+    assert.ok((await guest.rpc("app_customer_workspace",{p_actor:fixture.memberUser})).error);
     assert.ok((await guest.rpc("app_request_tenants",{
       p_unit:fixture.ids.offer,p_property:fixture.ids.site,p_timezone:"America/Los_Angeles",
     })).error,"Tenant choice data stays behind the workspace API.");

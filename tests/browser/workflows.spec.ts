@@ -700,3 +700,40 @@ testWithGuest("a valid intake retry keeps its original link and notifications",a
   expect(notices.messages.map(item=>item.subject).sort()).toEqual(["Maintenance request received","Urgent maintenance request"]);
   expect(notices.messages.find(item=>item.subject==="Maintenance request received")?.recipient).toBe(urgent.email);
 });
+
+
+testWithGuest("legacy request links keep guest access and require account confirmation",async ({page,guest})=>{
+  const {admin,must} = await import("../../lib/database");
+  const {newToken,tokenHash} = await import("../../lib/intake");
+  const db = admin();
+  const scope = {location_id:fixture.ids.site,customer_id:fixture.ids.member,data:{unit:fixture.ids.offer}};
+  const earlier = must(await db.from("app_records").insert({...scope,kind:"request",title:"Earlier synthetic intake",
+    status:"accepted"}).select("id").single());
+  if (!earlier) throw new Error("Could not prepare the legacy request.");
+  const work = must(await db.from("app_records").insert({...scope,kind:"ticket",title:"Earlier synthetic work",
+    status:"scheduled",parent_id:earlier.id}).select("id").single());
+  if (!work) throw new Error("Could not prepare the legacy work order.");
+  const tracking = newToken();
+  must(await db.from("app_intake").insert({id:randomUUID(),bucket:"legacy-browser-fixture",record_id:earlier.id}));
+  must(await db.from("app_portal_links").insert({token_hash:tokenHash(tracking),record_id:earlier.id,
+    expires_at:new Date(Date.now()+60000).toISOString()}));
+  const pending = must(await db.from("app_messages").insert({record_id:work.id,channel:"email",
+    recipient:fixture.guestEmail,subject:"Earlier pending notice",body:"Synthetic follow-up."}).select("id").single());
+  if (!pending) throw new Error("Could not prepare the legacy notice.");
+
+  const signInResponse = await guest.request.post("/api/auth",{data:{command:"password",email:fixture.guestEmail,password:fixture.password}});
+  expect(signInResponse.ok()).toBeTruthy();
+  expect((await guest.request.get("/api/record?id="+earlier.id)).status()).toBe(404);
+  expect((await guest.request.get("/api/record?id="+work.id)).status()).toBe(404);
+  expect((await guest.request.post("/api/share",{data:{id:earlier.id}})).status()).toBe(404);
+  const portal = await guest.request.get("/api/portal?token="+tracking);
+  expect(portal.ok()).toBeTruthy();
+  expect((await portal.json()).linkedWork).toEqual(expect.arrayContaining([expect.objectContaining({title:"Earlier synthetic work"})]));
+
+  await signIn(page);
+  await expect.poll(async()=>{
+    const run = await page.request.post("/api/outbox/run",{data:{}});
+    expect(run.ok()).toBeTruthy();
+    return must(await db.from("app_messages").select("status").eq("id",pending.id).single())?.status;
+  }).toBe("suppressed");
+});

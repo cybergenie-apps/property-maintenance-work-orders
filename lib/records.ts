@@ -27,13 +27,21 @@ export async function isPublicMaintenanceRequest(db:AdminClient,row:AppRecord) {
   return row.kind === "request" && !!must(await db.from("app_intake").select("id").eq("record_id",row.id).limit(1).maybeSingle());
 }
 
-export async function requestAccountAllowed(db:AdminClient,row:AppRecord) {
-  return !!row.customer_id &&
-    (row.data.request_verified_customer === row.customer_id || !await isPublicMaintenanceRequest(db,row));
+export async function maintenanceAccountAllowed(db:AdminClient,row:AppRecord) {
+  if (!row.customer_id) return false;
+  return row.kind==="request" || row.kind==="ticket" && row.parent_id
+    ? !!must(await db.rpc("app_maintenance_account_allowed",{p_record:row.id})) : true;
 }
 
 export function assertReader(profile: Profile, record: AppRecord) {
   if (!canView(profile,record) && !(profile.role === "staff" && profile.location_id === record.id && record.kind === "location")) {
+    throw new AppError("This record could not be found.",404,"NOT_FOUND");
+  }
+}
+
+export async function assertAccountReader(db:AdminClient,profile:Profile,row:AppRecord) {
+  assertReader(profile,row);
+  if (profile.role==="customer" && ["request","ticket"].includes(row.kind) && !await maintenanceAccountAllowed(db,row)) {
     throw new AppError("This record could not be found.",404,"NOT_FOUND");
   }
 }
@@ -402,7 +410,8 @@ export async function listWorkspace(profile: Profile) {
   }
   if (profile.role === "customer") {
     if (!profile.customer_id) return [];
-    query = query.or("customer_id.eq." + profile.customer_id + ",id.eq." + profile.customer_id);
+    const records = must(await db.rpc("app_customer_workspace",{p_actor:profile.id})) as AppRecord[];
+    return records.map(row=>visibleRecord(profile,row));
   }
   if (profile.role === "staff" && profile.location_id) {
     query = query.or("location_id.eq." + profile.location_id + ",id.eq." + profile.location_id);

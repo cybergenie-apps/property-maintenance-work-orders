@@ -5,7 +5,7 @@ import { admin, first, integrationsMode, must } from "./database";
 import type { AppRecord, Charge, EventRow, FileRow, MessageRow, Profile, RecordDraft } from "./model";
 import { canView, isOperator, stringValue } from "./model";
 import { createPortalLink, portalRecord, portalView } from "./intake";
-import { assertManager, assertOperator, assertReader, copiedValue, definition, entityFor, isPublicMaintenanceRequest, prepareRecord, recordById, writePrepared } from "./records";
+import { assertAccountReader, assertManager, assertOperator, assertReader, copiedValue, definition, entityFor, isPublicMaintenanceRequest, prepareRecord, recordById, writePrepared } from "./records";
 import { AppError, draftSchema, fieldToDraft, parse } from "./validation";
 import { csvCell, readCsv } from "./csv";
 import { queueMessage, queueUpdate } from "./messages";
@@ -18,7 +18,7 @@ export function stableUuid(value:string) {
 export async function recordDetails(profile:Profile,id:string) {
   const db = admin();
   const row = await recordById(db,id);
-  assertReader(profile,row);
+  await assertAccountReader(db,profile,row);
   const files = must(await db.from("app_files").select("id,filename,mime,created_at,procedure_step")
     .eq("record_id",id).order("created_at",{ascending:false}).limit(30)) as FileRow[];
   if (profile.role === "customer") return {view:await portalView(db,row),files:[],events:[],messages:[],payments:[]};

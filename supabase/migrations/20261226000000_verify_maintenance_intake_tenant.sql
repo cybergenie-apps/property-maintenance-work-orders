@@ -16,7 +16,7 @@ returns table(id uuid,title text) language sql stable set search_path = '' as $$
   join public.app_records tenant on tenant.kind='customer' and tenant.status='active'
     and (tenant.id=occupancy.customer_id or (occupancy.id is null and tenant.id=suite.customer_id and not exists (
       select 1 from public.app_records lease
-      where lease.kind='occupancy' and lease.status<>'archived' and lease.parent_id=suite.id
+      where lease.kind='occupancy' and lease.parent_id=suite.id
         and lease.location_id=property.id and lease.customer_id=tenant.id
     )))
   where selected.id=p_unit and selected.kind='unit' and selected.status='active' and property.id=p_property
@@ -77,6 +77,26 @@ begin
 end
 $$;
 
+create function public.app_work_matches_request_scope(p_request public.app_records,p_work public.app_records)
+returns boolean language sql immutable set search_path = '' as $$
+  select coalesce(p_request.location_id=p_work.location_id
+    and nullif(p_request.data->>'unit','') is not null
+    and coalesce(nullif(p_work.data->>'unit',''),p_request.data->>'unit')=p_request.data->>'unit',false);
+$$;
+
+create function public.app_request_progress_status(p_request public.app_records,p_public boolean)
+returns text language sql stable set search_path = '' as $$
+  select case when count(*) filter (where work.status not in ('completed','closed','cancelled'))=0
+    and count(*) filter (where work.status in ('completed','closed'))>0 then 'resolved' else 'accepted' end
+  from public.app_records work where work.kind='ticket' and work.parent_id=p_request.id
+    and (not p_public or public.app_work_matches_request_scope(p_request,work));
+$$;
+
+revoke all on function public.app_work_matches_request_scope(public.app_records,public.app_records),
+  public.app_request_progress_status(public.app_records,boolean) from public,anon,authenticated;
+grant execute on function public.app_work_matches_request_scope(public.app_records,public.app_records),
+  public.app_request_progress_status(public.app_records,boolean) to service_role;
+
 create function public.app_check_request_tenant()
 returns trigger language plpgsql set search_path = '' as $$
 begin
@@ -86,6 +106,11 @@ begin
       raise exception 'TENANT_LINK: Choose a current tenant for this suite or shared area.';
     end if;
     new.data := new.data || jsonb_build_object('request_verified_customer',new.customer_id);
+    if new.status in ('accepted','resolved') and
+      (new.location_id,new.data->>'unit') is distinct from (old.location_id,old.data->>'unit')
+      and exists (select 1 from public.app_records where kind='ticket' and parent_id=new.id) then
+      new.status := public.app_request_progress_status(new,true);
+    end if;
   end if;
   return new;
 end
@@ -101,8 +126,7 @@ for each row when (new.kind='request' and
 -- tenant can be copied onto new or updated work within the same request scope.
 create function public.app_verified_work_tenant(p_request public.app_records,p_work public.app_records)
 returns uuid language sql immutable set search_path = '' as $$
-  select case when p_request.location_id=p_work.location_id
-    and coalesce(nullif(p_work.data->>'unit',''),p_request.data->>'unit')=p_request.data->>'unit'
+  select case when public.app_work_matches_request_scope(p_request,p_work)
     and p_request.data->>'request_verified_customer'=p_request.customer_id::text
     then p_request.customer_id end;
 $$;
@@ -165,3 +189,68 @@ for each row when (new.kind='request' and
   (new.customer_id,new.location_id,new.data->>'unit') is distinct from
     (old.customer_id,old.location_id,old.data->>'unit'))
 execute function public.app_sync_request_work_tenants();
+
+
+-- Use the same scope for account reads, queued contact messages and request progress.
+create function public.app_maintenance_account_allowed(p_record uuid)
+returns boolean language sql stable set search_path = '' as $$
+  select coalesce((
+    select item.customer_id is not null and case
+      when item.kind='request' and exists (select 1 from public.app_intake where record_id=item.id)
+        then item.data->>'request_verified_customer'=item.customer_id::text
+      when parent.kind='request' and item.kind='ticket'
+        and exists (select 1 from public.app_intake where record_id=parent.id)
+        then public.app_verified_work_tenant(parent,item)=item.customer_id
+      else true end
+    from public.app_records item left join public.app_records parent on parent.id=item.parent_id
+    where item.id=p_record
+  ),false);
+$$;
+
+create function public.app_customer_workspace(p_actor uuid)
+returns setof public.app_records language sql stable set search_path = '' as $$
+  select item.* from public.app_profiles profile
+  join public.app_records item on item.id=profile.customer_id or item.customer_id=profile.customer_id
+  where profile.id=p_actor and profile.role='customer' and profile.active
+    and (item.id=profile.customer_id or public.app_maintenance_account_allowed(item.id))
+  order by item.created_at desc limit 1000;
+$$;
+
+revoke all on function public.app_maintenance_account_allowed(uuid), public.app_customer_workspace(uuid)
+  from public,anon,authenticated;
+grant execute on function public.app_maintenance_account_allowed(uuid), public.app_customer_workspace(uuid) to service_role;
+
+create or replace function public.app_sync_maintenance_request()
+returns trigger language plpgsql set search_path = '' as $$
+declare
+  request_row public.app_records;
+  public_request boolean;
+  new_status text;
+begin
+  if new.kind<>'ticket' or new.parent_id is null then return new; end if;
+  if tg_op='UPDATE' and new.status=old.status and
+    (new.parent_id,new.location_id,new.data->>'unit') is not distinct from
+      (old.parent_id,old.location_id,old.data->>'unit') then return new; end if;
+  select * into request_row from public.app_records where id=new.parent_id and kind='request' for update;
+  if request_row.id is null or request_row.status not in ('accepted','resolved') then return new; end if;
+  public_request := exists (select 1 from public.app_intake where record_id=request_row.id);
+  if public_request and not public.app_work_matches_request_scope(request_row,new)
+    and (tg_op='INSERT' or old.parent_id is distinct from new.parent_id
+      or not public.app_work_matches_request_scope(request_row,old)) then return new; end if;
+  if not public_request and tg_op='UPDATE' and new.status=old.status then return new; end if;
+  new_status := public.app_request_progress_status(request_row,public_request);
+  if new_status<>request_row.status then
+    update public.app_records set status=new_status,version=version+1,updated_at=now(),
+      data=case when new_status='resolved' then data||jsonb_build_object('completed_at',now()) else data-'completed_at' end
+      where id=request_row.id;
+    insert into public.app_events(record_id,type,detail)
+      values(request_row.id,'work_order_progress',jsonb_build_object('from',request_row.status,'to',new_status,'work_order',new.id));
+  end if;
+  return new;
+end;
+$$;
+
+drop trigger app_track_request_progress on public.app_records;
+create trigger app_track_request_progress
+  after insert or update of status,parent_id,location_id,data on public.app_records
+  for each row execute function public.app_sync_maintenance_request();

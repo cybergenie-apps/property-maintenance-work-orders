@@ -5,7 +5,7 @@ import { createHash, createHmac, randomBytes, randomUUID } from "node:crypto";
 import type { Intake, AppRecord, FieldValue, Profile, PublicOffer, PortalView, RecordData } from "./model";
 import { labelFor, numberValue, stringValue } from "./model";
 import { admin, first, must, type AdminClient } from "./database";
-import { assertReader, copiedValue, definition, entityFor, isPublicMaintenanceRequest, prepareRecord, recordById, writePrepared } from "./records";
+import { assertAccountReader, copiedValue, definition, entityFor, isPublicMaintenanceRequest, prepareRecord, recordById, writePrepared } from "./records";
 import { AppError, e164, type IntakeInput } from "./validation";
 import { allowedPayments } from "./payment-rules";
 
@@ -72,7 +72,7 @@ export async function portalRecord(db: AdminClient, token: string) {
 export async function createPortalLink(profile: Profile, id: string) {
   const db = admin();
   const row = await recordById(db,id);
-  assertReader(profile,row);
+  await assertAccountReader(db,profile,row);
   if (profile.role === "vendor") throw new AppError("A manager can share a customer link.",403,"ACCESS");
   if (entityFor(row.kind).section !== "operations") throw new AppError("Choose a workflow record to share.");
   const token = newToken();
@@ -219,18 +219,21 @@ export async function portalView(db: AdminClient, row: AppRecord): Promise<Porta
   data.timezone = row.data.timezone ?? null;
   data.payment_status = row.data.payment_status ?? null;
   const publicIntake = await isPublicMaintenanceRequest(db,row);
-  const workQuery = db.from("app_records").select("title,status,starts_at,data")
-    .eq("kind","ticket").eq("parent_id",row.id).order("created_at");
-  if (publicIntake && row.location_id) workQuery.eq("location_id",row.location_id);
-  const work = row.kind==="request" ? must(await workQuery) as AppRecord[] : [];
-  const visibleWork = publicIntake ? work.filter(item=>!item.data.unit || item.data.unit===row.data.unit) : work;
+  let work:AppRecord[] = [];
+  if (row.kind==="request" && (!publicIntake || row.location_id && row.data.unit)) {
+    const query = db.from("app_records").select("title,status,starts_at,data")
+      .eq("kind","ticket").eq("parent_id",row.id).order("created_at");
+    if (publicIntake) query.eq("location_id",row.location_id);
+    work = must(await query) as AppRecord[];
+    if (publicIntake) work = work.filter(item=>!item.data.unit || item.data.unit===row.data.unit);
+  }
   const preferences=["request","ticket"].includes(row.kind)?await contactPreference(db,row.id):null;
   return {
     ...(["request","ticket"].includes(row.kind)?{
       optionalReminders:preferences?.reminders??false,feedbackEligible:["completed","closed","resolved"].includes(row.status),
       feedbackRating:preferences?.rating??null,
     }:{}),
-    linkedWork:visibleWork.map(item=>({title:item.title,status:item.status,starts_at:item.starts_at,
+    linkedWork:work.map(item=>({title:item.title,status:item.status,starts_at:item.starts_at,
       resolution:stringValue(item.data.resolution || item.data.public_update)})),
     id:row.id,kind:row.kind,title:row.title,status:expired ? "expired" : row.status,amount_cents:row.amount_cents,
     paid_cents:numberValue(row.data.paid_cents),hold_until:row.hold_until,starts_at:row.starts_at,ends_at:row.ends_at,data,
