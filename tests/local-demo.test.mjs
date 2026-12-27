@@ -175,6 +175,16 @@ test("Playwright requires the verified local configuration and owns its server",
   assert.equal(config.globalSetup,"./tests/browser/ready.ts");
 });
 
+test("the browser runner rejects replacing its verified configuration", t => {
+  const local = checkout(t);
+  for (const options of [["--config","alternate.config.ts"],["--config=alternate.config.ts"],["-c","alternate.config.ts"]]) {
+    const result = local.run(["--test-e2e",...options]);
+    assert.notEqual(result.status,0);
+    assert.match(result.stderr,/uses this checkout's Playwright configuration/);
+  }
+  assert.deepEqual(local.calls(),[]);
+});
+
 test("browser setup requires a healthy app before the tests can create fixtures", async t => {
   const {default:checkBrowserServer} = await import("./browser/ready.ts");
   const response = t.mock.method(globalThis,"fetch",async()=>new Response(null,{status:503}));

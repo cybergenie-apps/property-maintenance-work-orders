@@ -48,8 +48,11 @@ function startDemo(ci) {
 }
 
 const [mode,...extra] = process.argv.slice(2);
+if (mode==="--test-e2e" && extra.some(option=>/^--config(?:=|$)|^-c/.test(option))) {
+  throw new Error("The demo test runner uses this checkout's Playwright configuration.");
+}
 const testCommand = mode==="--test-db" ? ["--import","tsx","tests/database.test.ts"] :
-  mode==="--test-e2e" ? ["node_modules/@playwright/test/cli.js","test"] : null;
+  mode==="--test-e2e" ? ["node_modules/@playwright/test/cli.js","test","--config","playwright.config.ts"] : null;
 if (!testCommand && (extra.length || mode && !["--ci","--start-only","--seed","--reset","--stop"].includes(mode))) {
   throw new Error("Choose one local demo operation. See docs/DEPLOY.md for the commands.");
 }
