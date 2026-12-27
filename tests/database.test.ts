@@ -35,6 +35,7 @@ console.log("✓ Migrations, authentication, row access, and restricted RPCs");
 
 if (definition.slug === "tenant-maintenance") {
   const created = new Set<string>();
+  let queuedCostMessageId: string | undefined;
   const requestKey = randomUUID();
   async function request(profileId?:string,key=randomUUID(),unit=fixture.ids.offer) {
     const result = first(must(await db.rpc("app_create_intake",{
@@ -179,6 +180,7 @@ if (definition.slug === "tenant-maintenance") {
       record_id:existingCost.id,channel:"email",recipient:fixture.guestEmail,
       subject:"Synthetic expense update",body:"Synthetic queued message.",due_at:"2000-01-01T00:00:00Z",
     }).select("id").single()));
+    queuedCostMessageId = queuedCostMessage.id;
     must(await db.from("app_records").update({customer_id:null}).eq("id",legacy.id));
     assert.equal(await accountAllowed(existingCost.id),false,
       "Clearing the verified tenant also clears their access to linked expenses.");
@@ -192,6 +194,7 @@ if (definition.slug === "tenant-maintenance") {
     })).error,"Tenant choice data stays behind the workspace API.");
 
   } finally {
+    if (queuedCostMessageId) must(await db.from("app_messages").delete().eq("id",queuedCostMessageId));
     if (created.size) must(await db.from("app_records").delete().in("id",[...created]));
   }
   console.log("✓ Private intake, verified tenant association, and request retry");
