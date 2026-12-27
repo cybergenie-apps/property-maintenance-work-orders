@@ -240,7 +240,7 @@ testWithGuest("category workflow from public form to a persisted outcome",async 
     await page.goto("/workspace?record="+intake.id);
     await dialog(page).getByRole("button",{name:"Create linked work order"}).click();
     const inheritedOnCreate = dialog(page).getByRole("textbox",{name:"Customer",exact:true});
-    await expect(inheritedOnCreate).toHaveValue("Inherited on save");
+    await expect(inheritedOnCreate).toHaveValue("From the originating request");
     await expect(inheritedOnCreate).toHaveAttribute("readonly","");
     const createdOrder = await save(page,"Create work order");
     expect(createdOrder.customer_id).toBe(fixture.ids.member);

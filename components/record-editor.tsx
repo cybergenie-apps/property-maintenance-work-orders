@@ -228,7 +228,7 @@ export function RecordEditor({entity,record,initial,records,people,profile,zone,
                 const ref = customerField ? detail?.inheritedCustomer : record?.parent_id;
                 const checking = customerField && (fixedOrigin ? !detail : draftOriginStatus===null);
                 const name = checking ? "Checking the originating request" :
-                  customerField && !fixedOrigin ? "Inherited on save" :
+                  customerField && (!fixedOrigin || requestScopeChanged) ? "From the originating request" :
                   records.find(row=>row.id===ref)?.title ?? (ref ? "Linked record" : "No verified tenant");
                 const hint = customerField && !checking;
                 return <label key={field.key} className="field">
